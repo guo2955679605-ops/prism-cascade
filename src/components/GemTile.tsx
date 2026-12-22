@@ -1,0 +1,166 @@
+import React from 'react';
+import { COLOR_META } from '../engine/catalog';
+import { GemColor, Tile } from '../engine/types';
+
+interface GemTileProps {
+  tile: Tile;
+  isSelected: boolean;
+  isBannedColor: boolean;
+  isPreviewHighlighted: boolean;
+}
+
+function renderGemSvg(color: GemColor, isGold: boolean) {
+  const meta = COLOR_META[color];
+  const gradId = `g_${color}`;
+  const hiId = `hi_${color}`;
+
+  return (
+    <svg viewBox="0 0 64 64" className="gem-svg" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.9" />
+          <stop offset="28%" stopColor={meta.hex} />
+          <stop offset="100%" stopColor={meta.dark} />
+        </linearGradient>
+        <linearGradient id={hiId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.65" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+
+      {meta.shape === 'diamond' && (
+        <>
+          <polygon
+            points="32,6 56,32 32,58 8,32"
+            fill={`url(#${gradId})`}
+            stroke={isGold ? '#fde047' : meta.hex}
+            strokeWidth={isGold ? '3.5' : '2'}
+          />
+          <polygon points="32,14 46,32 32,48 18,32" fill={`url(#${hiId})`} />
+          <polygon points="32,6 44,24 32,20 20,24" fill="#ffffff" opacity="0.38" />
+        </>
+      )}
+
+      {meta.shape === 'drop' && (
+        <>
+          <path
+            d="M32 6 C42 20, 54 30, 54 41 C54 52, 44 58, 32 58 C20 58, 10 52, 10 41 C10 30, 22 20, 32 6 Z"
+            fill={`url(#${gradId})`}
+            stroke={isGold ? '#fde047' : meta.hex}
+            strokeWidth={isGold ? '3.5' : '2'}
+          />
+          <ellipse cx="26" cy="34" rx="7" ry="12" transform="rotate(-16 26 34)" fill={`url(#${hiId})`} />
+        </>
+      )}
+
+      {meta.shape === 'leaf' && (
+        <>
+          <polygon
+            points="32,8 55,26 47,55 17,55 9,26"
+            fill={`url(#${gradId})`}
+            stroke={isGold ? '#fde047' : meta.hex}
+            strokeWidth={isGold ? '3.5' : '2'}
+            strokeLinejoin="round"
+          />
+          <polygon points="32,16 45,28 40,46 24,46 19,28" fill={`url(#${hiId})`} />
+        </>
+      )}
+
+      {meta.shape === 'star' && (
+        <>
+          <polygon
+            points="32,5 39,23 58,32 39,41 32,59 25,41 6,32 25,23"
+            fill={`url(#${gradId})`}
+            stroke={isGold ? '#fde047' : meta.hex}
+            strokeWidth={isGold ? '3.5' : '2'}
+            strokeLinejoin="round"
+          />
+          <polygon
+            points="32,16 36,27 47,32 36,37 32,48 28,37 17,32 28,27"
+            fill="#ffffff"
+            opacity="0.45"
+          />
+        </>
+      )}
+
+      {meta.shape === 'hex' && (
+        <>
+          <polygon
+            points="32,6 54,19 54,45 32,58 10,45 10,19"
+            fill={`url(#${gradId})`}
+            stroke={isGold ? '#fde047' : meta.hex}
+            strokeWidth={isGold ? '3.5' : '2'}
+            strokeLinejoin="round"
+          />
+          <polygon points="32,14 46,22 46,42 32,50 18,42 18,22" fill={`url(#${hiId})`} />
+        </>
+      )}
+    </svg>
+  );
+}
+
+export const GemTile: React.FC<GemTileProps> = React.memo(
+  ({ tile, isSelected, isBannedColor, isPreviewHighlighted }) => {
+    if (tile.isMonolith) {
+      return (
+        <div
+          className={`tile-inner tile-monolith ${
+            isPreviewHighlighted ? 'tile-target-preview' : ''
+          }`}
+          title="Boss 黑曜石碑：每座使本步最终得分 ×0.65，相邻消除或爆破击碎"
+        >
+          <div className="monolith-core">
+            <span className="monolith-icon">🗿</span>
+            <span className="monolith-badge">×0.65</span>
+          </div>
+        </div>
+      );
+    }
+
+    const color = tile.color!;
+    const meta = COLOR_META[color];
+
+    return (
+      <div
+        className={[
+          'tile-inner',
+          isSelected ? 'tile-selected' : '',
+          tile.isGold ? 'tile-gold' : '',
+          tile.special === 'bomb' ? 'tile-bomb' : '',
+          tile.isFrozen ? 'tile-frozen' : '',
+          isBannedColor ? 'tile-banned' : '',
+          tile.justSpawned ? 'tile-spawn-anim' : '',
+          tile.justTransformed ? 'tile-transform-anim' : '',
+          isPreviewHighlighted ? 'tile-target-preview' : ''
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        style={{ '--gem-glow': meta.glow, '--gem-hex': meta.hex } as React.CSSProperties}
+      >
+        {renderGemSvg(color, tile.isGold)}
+
+        {tile.isGold && (
+          <span className="tile-gold-tag" aria-label="黄金方块 2倍基础分">
+            2×
+          </span>
+        )}
+
+        {tile.special === 'bomb' && (
+          <div className="tile-bomb-overlay" aria-label="炸弹，双击或任意交换引爆">
+            <span>💣</span>
+          </div>
+        )}
+
+        {isBannedColor && !tile.isFrozen && (
+          <span className="tile-ban-tag">0</span>
+        )}
+
+        {tile.isFrozen && (
+          <div className="tile-ice-overlay" aria-label="已冰冻">
+            <span className="tile-ice-icon">❄️</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+);
