@@ -22,7 +22,7 @@ import {
 } from './catalog';
 import { createStageBoard, getActiveColors, getDominantColor } from './board';
 
-const RECORDS_KEY = 'prism_cascade_records_v1';
+const RECORDS_KEY = 'prism_cascade_records_v2';
 
 let instanceUid = 1;
 export function nextInstanceId(prefix: string): string {
@@ -76,10 +76,7 @@ export function saveRecords(
   return merged;
 }
 
-export function pickBossForAnte(
-  ante: number,
-  excludeBossId?: BossId
-): BossId {
+export function pickBossForAnte(ante: number, excludeBossId?: BossId): BossId {
   if (ante === 3 && excludeBossId !== 'prism_tyrant') {
     return 'prism_tyrant';
   }
@@ -92,18 +89,18 @@ export function pickBossForAnte(
 export function pickBannedColor(pool: ColorPoolState): GemColor {
   const active = getActiveColors(pool);
   if (active.length <= 1) return active[0] ?? 'red';
-  // Slightly bias towards targeting the player's strong color or red for real tension
   const dominant = getDominantColor(pool);
-  if (Math.random() < 0.55) return dominant;
+  if (Math.random() < 0.6) return dominant;
   return active[Math.floor(Math.random() * active.length)];
 }
 
 export function createInitialColorPool(badgeId: BadgeId): ColorPoolState {
   if (badgeId === 'alchemist') {
+    // Tilt toward blue instead of giving away a free permanent color deletion!
     return {
-      weights: { red: 25, blue: 25, green: 0, yellow: 25, purple: 25 },
+      weights: { red: 16, blue: 36, green: 16, yellow: 16, purple: 16 },
       levels: { red: 1, blue: 1, green: 1, yellow: 1, purple: 1 },
-      removedColors: ['green']
+      removedColors: []
     };
   }
   return {
@@ -133,14 +130,16 @@ export function startNewRun(badgeId: BadgeId): GameState {
   const colorPool = createInitialColorPool(badgeId);
   const relics: OwnedRelic[] = [];
   const consumables: OwnedConsumable[] = [];
-  let gold = 6;
+  let gold = 4;
   let maxRelicSlots = 5;
 
   if (badgeId === 'demolition') {
+    gold = 0;
     relics.push({ instanceId: nextInstanceId('rel'), defId: 'spark_detonator' });
-    consumables.push({ instanceId: nextInstanceId('con'), defId: 'mini_bomb' });
+  } else if (badgeId === 'alchemist') {
+    consumables.push({ instanceId: nextInstanceId('con'), defId: 'paint_brush' });
   } else if (badgeId === 'merchant') {
-    gold = 18;
+    gold = 12;
     maxRelicSlots = 4;
     relics.push({ instanceId: nextInstanceId('rel'), defId: 'midas_touch' });
   }
@@ -158,7 +157,8 @@ export function startNewRun(badgeId: BadgeId): GameState {
   const board = createStageBoard(colorPool, {
     isBoss: stageSpec.isBoss,
     bossId: anteBossId,
-    hasChromaticPurity: relics.some((r) => r.defId === 'chromatic_purity')
+    hasChromaticPurity: relics.some((r) => r.defId === 'chromatic_purity'),
+    hasVolatileStock: relics.some((r) => r.defId === 'volatile_stock')
   });
 
   return {
@@ -197,6 +197,7 @@ export function startNewRun(badgeId: BadgeId): GameState {
   };
 }
 
+// Strict rarity gating across 36-relic pool: no easy early Epic exodia!
 export function generateDraftOptions(
   ownedRelics: OwnedRelic[],
   ante: number,
@@ -215,13 +216,13 @@ export function generateDraftOptions(
     const roll = Math.random();
     let targetRarity: 'common' | 'rare' | 'epic';
     if (isBossReward) {
-      targetRarity = i === 0 ? 'epic' : roll < 0.45 ? 'epic' : 'rare';
+      targetRarity = i === 0 ? 'epic' : roll < 0.35 ? 'epic' : 'rare';
     } else if (ante === 1) {
-      targetRarity = roll < 0.58 ? 'common' : roll < 0.9 ? 'rare' : 'epic';
+      targetRarity = roll < 0.72 ? 'common' : roll < 0.96 ? 'rare' : 'epic';
     } else if (ante === 2) {
-      targetRarity = roll < 0.35 ? 'common' : roll < 0.78 ? 'rare' : 'epic';
+      targetRarity = roll < 0.46 ? 'common' : roll < 0.88 ? 'rare' : 'epic';
     } else {
-      targetRarity = roll < 0.2 ? 'common' : roll < 0.62 ? 'rare' : 'epic';
+      targetRarity = roll < 0.28 ? 'common' : roll < 0.76 ? 'rare' : 'epic';
     }
 
     let pool = available.filter(
@@ -240,10 +241,8 @@ export function generateDraftOptions(
   return picked;
 }
 
-export function generateShopOffer(
-  state: GameState,
-  rerollCost = 3
-): ShopOffer {
+// Tightened shop scarcity: Color Deletion is RARE & expensive (22G -> 34G) and never in Stage 1!
+export function generateShopOffer(state: GameState, rerollCost = 4): ShopOffer {
   const shuffledCons = [...CONSUMABLES].sort(() => Math.random() - 0.5);
   const consumables = shuffledCons.slice(0, 2).map((c) => ({
     id: nextInstanceId('shop_c'),
@@ -259,24 +258,35 @@ export function generateShopOffer(
     return {
       id: nextInstanceId('shop_u'),
       color,
-      price: 4 + (lvl - 1) * 2,
+      price: 5 + (lvl - 1) * 3,
       sold: false
     };
   });
 
   const nextStageSpec = getStageSpec(state.stageNumber + 1, state.badgeId);
   const canDeleteColor = activeColors.length > MIN_ACTIVE_COLORS;
+  const removedSoFar = state.colorPool.removedColors.length;
+
+  // Never guaranteed in Stage 1; scarce chance (40% normal, 55% after Boss) in later shops
+  const deleteRollChance = state.stageInAnte === 3 ? 0.55 : 0.4;
+  const deleteColorOffered =
+    canDeleteColor && state.stageNumber >= 2 && Math.random() < deleteRollChance;
+  const deleteColorPrice = removedSoFar === 0 ? 22 : 34;
+
+  const tiltOffered = Math.random() < 0.65;
 
   return {
     consumables,
     colorUpgrades,
+    deleteColorOffered,
     canDeleteColor,
-    deleteColorPrice: 14,
+    deleteColorPrice,
     deleteColorSold: false,
-    tiltPrice: 8,
+    tiltOffered,
+    tiltPrice: 10,
     tiltSold: false,
     bossRerollAvailable: nextStageSpec.isBoss,
-    bossRerollPrice: 8 + state.bossRerollCountInAnte * 4,
+    bossRerollPrice: 9 + state.bossRerollCountInAnte * 5,
     bossRerollSold: false,
     rerollCost
   };
@@ -288,13 +298,12 @@ export function buildStageClearSummary(state: GameState): StageClearSummary {
   const hasHourglass = state.relics.some((r) => r.defId === 'chrono_hourglass');
 
   const baseGold = spec.baseGold;
-  const moveBonusGold = state.movesLeft * (2 + (hasHourglass ? 1 : 0));
-  const eleganceBonusGold = hasGraceful ? state.movesLeft * 3 : 0;
-  const interestGold = Math.min(5, Math.floor(state.gold / 10));
-  const bossExtraGold =
-    spec.isBoss && state.anteBossId === 'time_tax' ? 6 : 0;
+  const moveBonusGold = state.movesLeft * (1 + (hasHourglass ? 1 : 0));
+  const eleganceBonusGold = hasGraceful ? state.movesLeft * 2 : 0;
+  const interestGold = Math.min(4, Math.floor(state.gold / 10));
+  const bossExtraGold = spec.isBoss && state.anteBossId === 'time_tax' ? 6 : 0;
   const eleganceScoreBonus = hasGraceful
-    ? Math.floor(state.score * 0.12 * state.movesLeft)
+    ? Math.floor(state.score * 0.08 * state.movesLeft)
     : 0;
 
   const totalGoldEarned =
@@ -334,7 +343,6 @@ export function removeColorFromPool(
   const remaining = active.filter((c) => c !== targetColor);
   const newWeights = { ...pool.weights, [targetColor]: 0 };
 
-  // Distribute removed weight evenly across remaining colors
   const share = Math.floor(removedWeight / remaining.length);
   let remainder = removedWeight - share * remaining.length;
   for (const c of remaining) {
@@ -361,7 +369,7 @@ export function tiltColorPool(
   ) {
     return pool;
   }
-  const delta = Math.min(10, pool.weights[fromColor] - 5);
+  const delta = Math.min(8, pool.weights[fromColor] - 5);
   return {
     weights: {
       ...pool.weights,
@@ -375,7 +383,7 @@ export function tiltColorPool(
 
 export function getRelicSellValue(defId: string): number {
   const def = RELIC_MAP[defId];
-  return def ? Math.max(2, Math.floor(def.cost * 0.5)) : 3;
+  return def ? Math.max(2, Math.floor(def.cost * 0.45)) : 2;
 }
 
 export function advanceToNextStage(state: GameState): GameState {
@@ -400,7 +408,8 @@ export function advanceToNextStage(state: GameState): GameState {
   const board = createStageBoard(state.colorPool, {
     isBoss: spec.isBoss,
     bossId: anteBossId,
-    hasChromaticPurity: state.relics.some((r) => r.defId === 'chromatic_purity')
+    hasChromaticPurity: state.relics.some((r) => r.defId === 'chromatic_purity'),
+    hasVolatileStock: state.relics.some((r) => r.defId === 'volatile_stock')
   });
 
   return {

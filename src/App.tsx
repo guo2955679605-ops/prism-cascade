@@ -76,6 +76,7 @@ export default function App() {
   const [liveChips, setLiveChips] = useState(0);
   const [liveMult, setLiveMult] = useState(1);
   const [liveCombo, setLiveCombo] = useState(0);
+  const [isSlamming, setIsSlamming] = useState(false);
   const [activeRelicId, setActiveRelicId] = useState<string | undefined>();
   const [activeRelicBadge, setActiveRelicBadge] = useState<string | undefined>();
   const [shakeLevel, setShakeLevel] = useState(0);
@@ -158,6 +159,7 @@ export default function App() {
         setLiveChips(frame.chips);
         setLiveMult(frame.mult);
         setLiveCombo(frame.combo);
+        setIsSlamming(Boolean(frame.isSlamFrame));
         setActiveRelicId(frame.activeRelicId);
         setActiveRelicBadge(frame.activeRelicBadge);
 
@@ -187,9 +189,13 @@ export default function App() {
 
       setActiveRelicId(undefined);
       setActiveRelicBadge(undefined);
+      setIsSlamming(false);
 
       const newScore = currentState.score + result.finalTurnScore;
-      const newGold = currentState.gold + result.goldEarnedInTurn;
+      const newGold = Math.max(
+        0,
+        currentState.gold + result.goldEarnedInTurn - result.goldSpentInTurn
+      );
       const baseMovesAfter = isMoveAction
         ? currentState.movesLeft - 1
         : currentState.movesLeft;
@@ -307,6 +313,7 @@ export default function App() {
           board: boardOverride ?? game.board,
           colorPool: game.colorPool,
           relics: game.relics,
+          maxRelicSlots: game.maxRelicSlots,
           gold: game.gold,
           isBoss: spec.isBoss,
           bossId: game.anteBossId,
@@ -762,7 +769,7 @@ export default function App() {
         )
       }
     });
-    showToast(`${COLOR_META[color].name} 升级至 Lv.${newLevel} (+10分/块)`);
+    showToast(`${COLOR_META[color].name} 升级至 Lv.${newLevel} (+6分/块)`);
   };
 
   const handleDeleteColor = (color: GemColor, price: number) => {
@@ -827,7 +834,7 @@ export default function App() {
   const handleRerollShop = () => {
     if (!game || !game.shop || game.gold < game.shop.rerollCost) return;
     sfx.playSelect();
-    const nextCost = game.shop.rerollCost + 1;
+    const nextCost = game.shop.rerollCost + 2;
     setGame({
       ...game,
       gold: game.gold - game.shop.rerollCost,
@@ -930,6 +937,7 @@ export default function App() {
             liveMult={liveMult}
             liveCombo={liveCombo}
             isResolving={isAnimating}
+            isSlamming={isSlamming}
             bossId={game.anteBossId}
             bossBannedColor={game.anteBossBannedColor}
             remainingMonoliths={remainingMonoliths}
@@ -1011,6 +1019,8 @@ export default function App() {
             isColorBanBoss={isBossStage && game.anteBossId === 'color_ban'}
             bannedColor={game.anteBossBannedColor}
             shakeLevel={shakeLevel}
+            liveCombo={liveCombo}
+            isSlamming={isSlamming}
             activeConsumable={activeConsumable}
             fxRef={fxRef}
             onSwap={handleSwap}

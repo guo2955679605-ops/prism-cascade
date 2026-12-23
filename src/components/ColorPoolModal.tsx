@@ -19,6 +19,7 @@ export const ColorPoolModal: React.FC<ColorPoolModalProps> = ({
   const percents = normalizePoolDisplayPercent(pool);
   const dominant = getDominantColor(pool);
   const hasAzure = relics.some((r) => r.defId === 'azure_crystal');
+  const hasEmerald = relics.some((r) => r.defId === 'emerald_heart');
   const hasDomAmp = relics.some((r) => r.defId === 'dominant_amp');
 
   return (
@@ -28,7 +29,7 @@ export const ColorPoolModal: React.FC<ColorPoolModalProps> = ({
           <div>
             <h3>棋盘动态配色池</h3>
             <p className="muted-text">
-              当前存活 {ALL_COLORS.length - pool.removedColors.length} 色 · 最多可永久删至 3 色（15连消触发过载暴击）
+              当前存活 {ALL_COLORS.length - pool.removedColors.length} 色 · 最多可永久删至 3 色（12连消触发过载）
             </p>
           </div>
           <button type="button" className="icon-btn-sm" onClick={onClose}>
@@ -42,9 +43,11 @@ export const ColorPoolModal: React.FC<ColorPoolModalProps> = ({
             const removed = pool.weights[color] === 0;
             const lvl = pool.levels[color];
             const effectiveChips =
-              lvl * 10 +
-              (color === 'blue' && hasAzure ? 10 : 0) +
-              (color === dominant && hasDomAmp ? 15 : 0);
+              8 +
+              (lvl - 1) * 6 +
+              (color === 'blue' && hasAzure ? 6 : 0) +
+              ((color === 'green' || color === 'purple') && hasEmerald ? 5 : 0) +
+              (color === dominant && hasDomAmp ? 8 : 0);
 
             return (
               <div

@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { BOARD_SIZE, ConsumableId, GemColor, Tile } from '../engine/types';
-import { GemTile } from './GemTile';
+import { canSwapCells } from '../engine/board';
+import { GemTile, SwapVisualOffset } from './GemTile';
 import { BoardFxCanvas, BoardFxHandle } from '../fx/BoardFxCanvas';
 import { sfx } from '../audio/sfx';
 
@@ -16,6 +17,8 @@ interface GameBoardProps {
   isColorBanBoss: boolean;
   bannedColor: GemColor;
   shakeLevel: number;
+  liveCombo: number;
+  isSlamming: boolean;
   activeConsumable: ActiveConsumableMode | null;
   fxRef: React.RefObject<BoardFxHandle>;
   onSwap: (r1: number, c1: number, r2: number, c2: number) => void;
@@ -24,12 +27,22 @@ interface GameBoardProps {
   onPolarGloveSwap: (r1: number, c1: number, r2: number, c2: number) => void;
 }
 
+interface SwapVisualState {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+  invalid: boolean;
+}
+
 export const GameBoard: React.FC<GameBoardProps> = ({
   board,
   disabled,
   isColorBanBoss,
   bannedColor,
   shakeLevel,
+  liveCombo,
+  isSlamming,
   activeConsumable,
   fxRef,
   onSwap,
@@ -43,6 +56,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const [hovered, setHovered] = useState<{ row: number; col: number } | null>(
     null
   );
+  const [swapAnim, setSwapAnim] = useState<SwapVisualState | null>(null);
   const pointerStartRef = useRef<{
     row: number;
     col: number;
@@ -50,6 +64,54 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     y: number;
     swiped: boolean;
   } | null>(null);
+
+  const isBusy = disabled || swapAnim !== null;
+
+  const triggerSwapWithSlide = (
+    r1: number,
+    c1: number,
+    r2: number,
+    c2: number,
+    isPolarGlove: boolean
+  ) => {
+    const valid = canSwapCells(board, r1, c1, r2, c2, isPolarGlove);
+    if (!valid) {
+      sfx.playInvalid();
+      setSwapAnim({ r1, c1, r2, c2, invalid: true });
+      window.setTimeout(() => setSwapAnim(null), 230);
+      return;
+    }
+
+    sfx.playSwap();
+    setSwapAnim({ r1, c1, r2, c2, invalid: false });
+    window.setTimeout(() => {
+      setSwapAnim(null);
+      if (isPolarGlove) {
+        onPolarGloveSwap(r1, c1, r2, c2);
+      } else {
+        onSwap(r1, c1, r2, c2);
+      }
+    }, 135);
+  };
+
+  const getSwapOffset = (r: number, c: number): SwapVisualOffset | undefined => {
+    if (!swapAnim) return undefined;
+    if (r === swapAnim.r1 && c === swapAnim.c1) {
+      return {
+        dx: swapAnim.c2 - swapAnim.c1,
+        dy: swapAnim.r2 - swapAnim.r1,
+        invalid: swapAnim.invalid
+      };
+    }
+    if (r === swapAnim.r2 && c === swapAnim.c2) {
+      return {
+        dx: swapAnim.c1 - swapAnim.c2,
+        dy: swapAnim.r1 - swapAnim.r2,
+        invalid: swapAnim.invalid
+      };
+    }
+    return undefined;
+  };
 
   const isCellPreviewed = (r: number, c: number): boolean => {
     if (!activeConsumable || !hovered) return false;
@@ -66,10 +128,9 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   };
 
   const handleCellAction = (row: number, col: number) => {
-    if (disabled) return;
+    if (isBusy) return;
     sfx.unlock();
 
-    // Consumable targeting modes
     if (activeConsumable) {
       if (
         activeConsumable.defId === 'mini_bomb' ||
@@ -98,7 +159,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
         ) {
           const prev = selected;
           setSelected(null);
-          onPolarGloveSwap(prev.row, prev.col, row, col);
+          triggerSwapWithSlide(prev.row, prev.col, row, col, true);
         } else {
           sfx.playSelect();
           setSelected({ row, col });
@@ -120,7 +181,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
       return;
     }
 
-    // Second tap on same cell -> if Bomb, detonate immediately!
     if (selected.row === row && selected.col === col) {
       if (tile.special === 'bomb') {
         setSelected(null);
@@ -131,11 +191,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
       return;
     }
 
-    // Adjacent tap -> swap!
     if (Math.abs(selected.row - row) + Math.abs(selected.col - col) === 1) {
       const prev = selected;
       setSelected(null);
-      onSwap(prev.row, prev.col, row, col);
+      triggerSwapWithSlide(prev.row, prev.col, row, col, false);
     } else {
       sfx.playSelect();
       setSelected({ row, col });
@@ -147,7 +206,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     row: number,
     col: number
   ) => {
-    if (disabled) return;
+    if (isBusy) return;
     sfx.unlock();
     pointerStartRef.current = {
       row,
@@ -160,19 +219,15 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent) => {
     const start = pointerStartRef.current;
-    if (!start || start.swiped || disabled) return;
+    if (!start || start.swiped || isBusy) return;
 
-    // Only allow swipe for normal play or polar glove
-    if (
-      activeConsumable &&
-      activeConsumable.defId !== 'polar_glove'
-    ) {
+    if (activeConsumable && activeConsumable.defId !== 'polar_glove') {
       return;
     }
 
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
-    const threshold = 20;
+    const threshold = 18;
 
     if (Math.abs(dx) < threshold && Math.abs(dy) < threshold) return;
 
@@ -188,11 +243,13 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     if (nr < 0 || nr >= BOARD_SIZE || nc < 0 || nc >= BOARD_SIZE) return;
 
     setSelected(null);
-    if (activeConsumable?.defId === 'polar_glove') {
-      onPolarGloveSwap(start.row, start.col, nr, nc);
-    } else {
-      onSwap(start.row, start.col, nr, nc);
-    }
+    triggerSwapWithSlide(
+      start.row,
+      start.col,
+      nr,
+      nc,
+      activeConsumable?.defId === 'polar_glove'
+    );
   };
 
   const handlePointerUp = (row: number, col: number) => {
@@ -204,15 +261,24 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   const shakeStyle =
     shakeLevel > 0
-      ? ({ '--shake-amp': `${Math.min(12, shakeLevel)}px` } as React.CSSProperties)
+      ? ({ '--shake-amp': `${Math.min(14, shakeLevel)}px` } as React.CSSProperties)
       : undefined;
+
+  const hypeClass = isSlamming
+    ? 'board-hype-slam'
+    : liveCombo >= 4
+    ? 'board-hype-3'
+    : liveCombo >= 2
+    ? 'board-hype-2'
+    : '';
 
   return (
     <div
       className={[
         'board-shell',
         shakeLevel > 0 ? 'board-shaking' : '',
-        activeConsumable ? 'board-targeting' : ''
+        activeConsumable ? 'board-targeting' : '',
+        hypeClass
       ]
         .filter(Boolean)
         .join(' ')}
@@ -232,7 +298,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               isColorBanBoss && tile.color === bannedColor && !tile.isMonolith;
             return (
               <button
-                key={tile.id}
+                key={`${tile.id}_${tile.isClearing ? 'clr' : tile.dropRows ?? 0}`}
                 type="button"
                 className="board-cell"
                 onPointerDown={(e) => handlePointerDown(e, r, c)}
@@ -245,6 +311,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                   isSelected={isSelected}
                   isBannedColor={isBanned}
                   isPreviewHighlighted={isCellPreviewed(r, c)}
+                  swapOffset={getSwapOffset(r, c)}
                 />
               </button>
             );

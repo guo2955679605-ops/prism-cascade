@@ -13,12 +13,15 @@ export function nextTileId(): string {
   return `t_${tileUidCounter}`;
 }
 
-export function cloneBoard(board: Tile[][]): Tile[][] {
+export function cloneBoard(board: Tile[][], keepAnimFlags = false): Tile[][] {
   return board.map((row) =>
     row.map((tile) => ({
       ...tile,
-      justSpawned: false,
-      justTransformed: false
+      justSpawned: keepAnimFlags ? tile.justSpawned : false,
+      justTransformed: keepAnimFlags ? tile.justTransformed : false,
+      dropRows: keepAnimFlags ? tile.dropRows : 0,
+      isClearing: keepAnimFlags ? tile.isClearing : false,
+      clearKind: keepAnimFlags ? tile.clearKind : undefined
     }))
   );
 }
@@ -76,7 +79,6 @@ export function findMatchGroups(
   const hLines: { row: number; col: number; color: GemColor; len: number }[][] = [];
   const vLines: { row: number; col: number; color: GemColor; len: number }[][] = [];
 
-  // Horizontal runs
   for (let r = 0; r < BOARD_SIZE; r++) {
     let c = 0;
     while (c < BOARD_SIZE) {
@@ -105,7 +107,6 @@ export function findMatchGroups(
     }
   }
 
-  // Vertical runs
   for (let c = 0; c < BOARD_SIZE; c++) {
     let r = 0;
     while (r < BOARD_SIZE) {
@@ -136,8 +137,10 @@ export function findMatchGroups(
 
   if (hLines.length === 0 && vLines.length === 0) return [];
 
-  // Build map of matched cells by color + line membership
-  const matchedMap = new Map<string, { row: number; col: number; color: GemColor; maxLen: number; inH: boolean; inV: boolean }>();
+  const matchedMap = new Map<
+    string,
+    { row: number; col: number; color: GemColor; maxLen: number; inH: boolean; inV: boolean }
+  >();
 
   for (const line of hLines) {
     for (const item of line) {
@@ -179,7 +182,6 @@ export function findMatchGroups(
     }
   }
 
-  // Cluster connected components of same color
   const visited = new Set<string>();
   const groups: MatchGroup[] = [];
   const dirs = [
@@ -214,7 +216,6 @@ export function findMatchGroups(
       }
     }
 
-    // Choose anchor: preferred swapped cell if inside group, else center cell
     let anchor = cells[Math.floor(cells.length / 2)];
     for (const pref of preferredCells) {
       const found = cells.find((c) => c.row === pref.row && c.col === pref.col);
@@ -267,13 +268,8 @@ export function canSwapCells(
   }
 
   if (ignoreMatchCheck) return true;
+  if (t1.special === 'bomb' || t2.special === 'bomb') return true;
 
-  // Bomb can always be swapped with any adjacent movable tile to detonate immediately
-  if (t1.special === 'bomb' || t2.special === 'bomb') {
-    return true;
-  }
-
-  // Test swap
   const test = cloneBoard(board);
   test[r1][c1] = { ...t2, row: r1, col: c1 };
   test[r2][c2] = { ...t1, row: r2, col: c2 };
@@ -314,7 +310,6 @@ export function shuffleBoardSafely(board: Tile[][], pool: ColorPoolState): Tile[
     }
   }
 
-  // Try up to 20 shuffles that have no instant matches & at least 1 valid move
   for (let attempt = 0; attempt < 20; attempt++) {
     for (let i = colors.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -330,7 +325,6 @@ export function shuffleBoardSafely(board: Tile[][], pool: ColorPoolState): Tile[
     }
   }
 
-  // Fallback: force generate a clean board keeping special/gold/monoliths
   for (let r = 0; r < BOARD_SIZE; r++) {
     for (let c = 0; c < BOARD_SIZE; c++) {
       const t = next[r][c];
@@ -383,6 +377,7 @@ export function createStageBoard(
     isBoss: boolean;
     bossId: BossId;
     hasChromaticPurity: boolean;
+    hasVolatileStock?: boolean;
   }
 ): Tile[][] {
   const board: Tile[][] = [];
@@ -409,13 +404,13 @@ export function createStageBoard(
         special: 'none',
         isGold: false,
         isFrozen: false,
-        isMonolith: false
+        isMonolith: false,
+        dropRows: r + 2
       });
     }
     board.push(row);
   }
 
-  // Spawn Boss Monoliths if applicable
   if (options.isBoss) {
     const monolithPositions =
       options.bossId === 'obsidian_monolith'
@@ -440,12 +435,12 @@ export function createStageBoard(
         special: 'none',
         isGold: false,
         isFrozen: false,
-        isMonolith: true
+        isMonolith: true,
+        dropRows: 0
       };
     }
   }
 
-  // Apply Chromatic Purity relic: convert 4 non-dominant tiles to dominant color without triggering immediate 3-match
   if (options.hasChromaticPurity) {
     const mainColor = getDominantColor(pool);
     const candidates: { row: number; col: number }[] = [];
@@ -463,7 +458,7 @@ export function createStageBoard(
     }
     let converted = 0;
     for (const pos of candidates) {
-      if (converted >= 4) break;
+      if (converted >= 3) break;
       const oldColor = board[pos.row][pos.col].color;
       board[pos.row][pos.col].color = mainColor;
       if (findMatchGroups(board).length === 0) {
@@ -472,6 +467,19 @@ export function createStageBoard(
       } else {
         board[pos.row][pos.col].color = oldColor;
       }
+    }
+  }
+
+  if (options.hasVolatileStock) {
+    const cells: { row: number; col: number }[] = [];
+    for (let r = 1; r < BOARD_SIZE - 1; r++) {
+      for (let c = 1; c < BOARD_SIZE - 1; c++) {
+        if (!board[r][c].isMonolith) cells.push({ row: r, col: c });
+      }
+    }
+    if (cells.length > 0) {
+      const pick = cells[Math.floor(Math.random() * cells.length)];
+      board[pick.row][pick.col].special = 'bomb';
     }
   }
 
@@ -492,39 +500,52 @@ export function applyGravityAndRefill(
   );
 
   for (let c = 0; c < BOARD_SIZE; c++) {
-    const survivors: Tile[] = [];
+    const survivors: { tile: Tile; origRow: number }[] = [];
     for (let r = BOARD_SIZE - 1; r >= 0; r--) {
       const key = `${r},${c}`;
       if (spawnedBombs.has(key)) {
         const bombColor = spawnedBombs.get(key)!;
         survivors.push({
-          id: nextTileId(),
-          row: r,
-          col: c,
-          color: bombColor,
-          special: 'bomb',
-          isGold: board[r][c].isGold,
-          isFrozen: false,
-          isMonolith: false,
-          justSpawned: true
+          origRow: r,
+          tile: {
+            id: nextTileId(),
+            row: r,
+            col: c,
+            color: bombColor,
+            special: 'bomb',
+            isGold: board[r][c].isGold,
+            isFrozen: false,
+            isMonolith: false,
+            justTransformed: true
+          }
         });
       } else if (!clearedKeys.has(key)) {
         survivors.push({
-          ...board[r][c],
-          justSpawned: false,
-          justTransformed: false
+          origRow: r,
+          tile: {
+            ...board[r][c],
+            justSpawned: false,
+            justTransformed: false,
+            isClearing: false,
+            clearKind: undefined
+          }
         });
       }
     }
 
-    // Place survivors from bottom up
     let writeRow = BOARD_SIZE - 1;
-    for (const tile of survivors) {
-      next[writeRow][c] = { ...tile, row: writeRow, col: c };
+    for (const item of survivors) {
+      const drop = Math.max(0, writeRow - item.origRow);
+      next[writeRow][c] = {
+        ...item.tile,
+        row: writeRow,
+        col: c,
+        dropRows: drop
+      };
       writeRow--;
     }
 
-    // Refill top empty cells
+    const numNew = writeRow + 1;
     while (writeRow >= 0) {
       next[writeRow][c] = {
         id: nextTileId(),
@@ -535,7 +556,8 @@ export function applyGravityAndRefill(
         isGold: false,
         isFrozen: false,
         isMonolith: false,
-        justSpawned: true
+        justSpawned: true,
+        dropRows: numNew + 1
       };
       writeRow--;
     }

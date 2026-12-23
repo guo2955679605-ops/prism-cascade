@@ -3,11 +3,12 @@ export type GemColor = 'red' | 'blue' | 'green' | 'yellow' | 'purple';
 export const ALL_COLORS: GemColor[] = ['red', 'blue', 'green', 'yellow', 'purple'];
 
 export const BOARD_SIZE = 8;
-export const MAX_CASCADE_WAVES = 15;
+export const MAX_CASCADE_WAVES = 12;
 export const MAX_CONSUMABLES = 3;
 export const MIN_ACTIVE_COLORS = 3;
 
 export type TileSpecial = 'none' | 'bomb';
+export type ClearKind = 'match' | 'bomb' | 'lightning';
 
 export interface Tile {
   id: string;
@@ -20,6 +21,9 @@ export interface Tile {
   isMonolith: boolean;
   justSpawned?: boolean;
   justTransformed?: boolean;
+  dropRows?: number; // exact vertical distance fallen for smooth spring gravity
+  isClearing?: boolean;
+  clearKind?: ClearKind;
 }
 
 export type Archetype = 'bomb' | 'mono' | 'greed' | 'flex';
@@ -95,7 +99,7 @@ export interface StageSpec {
 
 export interface ColorPoolState {
   weights: Record<GemColor, number>; // 0 means permanently deleted
-  levels: Record<GemColor, number>; // Lv.1 = 10 base chips, +10 per level
+  levels: Record<GemColor, number>; // Lv.1 = 8 base chips, +6 per level
   removedColors: GemColor[];
 }
 
@@ -112,9 +116,11 @@ export interface OwnedConsumable {
 export interface ShopOffer {
   consumables: { id: string; defId: ConsumableId; price: number; sold: boolean }[];
   colorUpgrades: { id: string; color: GemColor; price: number; sold: boolean }[];
+  deleteColorOffered: boolean; // scarce! not guaranteed every shop
   canDeleteColor: boolean;
   deleteColorPrice: number;
   deleteColorSold: boolean;
+  tiltOffered: boolean;
   tiltPrice: number;
   tiltSold: boolean;
   bossRerollAvailable: boolean;
@@ -143,17 +149,21 @@ export interface StageClearSummary {
 export interface FxEvent {
   type:
     | 'burst'
+    | 'match_beam'
     | 'bomb_wave'
     | 'lightning'
     | 'popup'
+    | 'banner'
     | 'relic_ping'
     | 'shake'
     | 'overload'
     | 'ice_shatter'
     | 'monolith_break'
-    | 'gold_spark';
+    | 'gold_spark'
+    | 'score_slam';
   row?: number;
   col?: number;
+  cells?: { row: number; col: number }[];
   radius?: number;
   color?: string;
   text?: string;
@@ -180,6 +190,7 @@ export interface ResolutionFrame {
     | 'gold'
     | 'slam';
   durationMs: number;
+  isSlamFrame?: boolean;
 }
 
 export interface TurnResolutionResult {
@@ -190,6 +201,7 @@ export interface TurnResolutionResult {
   bossPenaltyMult: number;
   finalTurnScore: number;
   goldEarnedInTurn: number;
+  goldSpentInTurn: number;
   movesRestoredInTurn: number;
   totalTilesCleared: number;
   maxComboReached: number;

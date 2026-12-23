@@ -1,7 +1,7 @@
 import React from 'react';
 import { BossId, GemColor } from '../engine/types';
 import { BOSS_MAP, COLOR_META } from '../engine/catalog';
-import { Coins, Footprints, Skull, Sparkles } from 'lucide-react';
+import { Coins, Flame, Footprints, Skull, Sparkles } from 'lucide-react';
 
 interface TurnScoreMeterProps {
   ante: number;
@@ -17,6 +17,7 @@ interface TurnScoreMeterProps {
   liveMult: number;
   liveCombo: number;
   isResolving: boolean;
+  isSlamming: boolean;
   bossId: BossId;
   bossBannedColor: GemColor;
   remainingMonoliths: number;
@@ -36,6 +37,7 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
   liveMult,
   liveCombo,
   isResolving,
+  isSlamming,
   bossId,
   bossBannedColor,
   remainingMonoliths
@@ -44,6 +46,7 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
   const boss = BOSS_MAP[bossId];
   const pct = Math.min(100, Math.round((score / Math.max(1, targetScore)) * 100));
   const projected = Math.floor(liveChips * liveMult);
+  const multOnFire = liveMult >= 3.0;
 
   const bossRuleText =
     bossId === 'color_ban'
@@ -52,7 +55,7 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
 
   return (
     <div className="hud-panel">
-      {/* Stage + Boss Preview Strip */}
+      {/* Stage + Resource Strip */}
       <div className="stage-header-row">
         <div className="stage-badge">
           <span className="stage-ante">
@@ -89,7 +92,7 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
               </span>
               {isBoss && remainingMonoliths > 0 && (
                 <span className="monolith-warn-pill">
-                  石碑 ×{Math.pow(0.65, remainingMonoliths).toFixed(2)}
+                  石碑 ×{Math.pow(0.6, remainingMonoliths).toFixed(2)}
                 </span>
               )}
             </div>
@@ -101,10 +104,12 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
       {/* Target Score Progress Bar */}
       <div className="score-progress-card">
         <div className="score-progress-numbers">
-          <span className="score-current">{score.toLocaleString()}</span>
+          <span key={`sc_${score}`} className={`score-current ${score > 0 ? 'val-pop' : ''}`}>
+            {score.toLocaleString()}
+          </span>
           <span className="score-target">目标 {targetScore.toLocaleString()}</span>
         </div>
-        <div className="score-bar-track">
+        <div className={`score-bar-track ${isSlamming ? 'score-bar-surge' : ''}`}>
           <div
             className={`score-bar-fill ${pct >= 100 ? 'score-cleared' : ''}`}
             style={{ width: `${pct}%` }}
@@ -113,16 +118,26 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
       </div>
 
       {/* Iconic Balatro-style Turn Pool Meter */}
-      <div className={`turn-pool-box ${isResolving ? 'turn-pool-live' : ''}`}>
+      <div
+        className={[
+          'turn-pool-box',
+          isResolving ? 'turn-pool-live' : '',
+          isSlamming ? 'turn-pool-slam' : ''
+        ]
+          .filter(Boolean)
+          .join(' ')}
+      >
         <div className="turn-pool-top">
           <span className="turn-pool-label">
             <Sparkles size={13} /> 单步清算总池
           </span>
           {liveCombo >= 2 && (
-            <span className="combo-pill">{liveCombo} 连消 COMBO!</span>
+            <span key={`cb_${liveCombo}`} className="combo-pill val-pop">
+              {liveCombo} 连消 COMBO!
+            </span>
           )}
           {projected > 0 && (
-            <span className="turn-pool-projected">
+            <span key={`pj_${projected}`} className="turn-pool-projected val-pop">
               = +{projected.toLocaleString()}
             </span>
           )}
@@ -131,12 +146,25 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
         <div className="turn-pool-equation">
           <div className="pool-num chips-box">
             <span className="pool-sub">基础分</span>
-            <span className="pool-val">{liveChips.toLocaleString()}</span>
+            <span
+              key={`ch_${liveChips}`}
+              className={`pool-val ${liveChips > 0 ? 'val-pop' : ''}`}
+            >
+              {liveChips.toLocaleString()}
+            </span>
           </div>
           <span className="pool-times">×</span>
-          <div className="pool-num mult-box">
-            <span className="pool-sub">总倍率</span>
-            <span className="pool-val">{liveMult.toFixed(liveMult % 1 === 0 ? 0 : 2)}</span>
+          <div className={`pool-num mult-box ${multOnFire ? 'mult-on-fire' : ''}`}>
+            <span className="pool-sub">
+              {multOnFire && <Flame size={11} style={{ verticalAlign: '-1px', marginRight: 2 }} />}
+              总倍率
+            </span>
+            <span
+              key={`mu_${liveMult}`}
+              className={`pool-val ${liveMult > 1 ? 'val-pop' : ''}`}
+            >
+              {liveMult.toFixed(liveMult % 1 === 0 ? 0 : 2)}
+            </span>
           </div>
         </div>
       </div>

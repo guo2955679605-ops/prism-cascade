@@ -8,11 +8,7 @@ import {
   OwnedConsumable,
   ShopOffer
 } from '../engine/types';
-import {
-  BOSS_MAP,
-  COLOR_META,
-  CONSUMABLE_MAP
-} from '../engine/catalog';
+import { BOSS_MAP, COLOR_META, CONSUMABLE_MAP } from '../engine/catalog';
 import { getActiveColors } from '../engine/board';
 import { normalizePoolDisplayPercent } from '../engine/run';
 import { ArrowRight, Coins, RefreshCw, Skull, Sparkles, Trash2 } from 'lucide-react';
@@ -155,12 +151,14 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
           <div className="shop-block">
             <div className="shop-block-head">
               <span>颜色基础分永久升级</span>
-              <span className="muted-text">永久 +10 分/块</span>
+              <span className="muted-text">永久 +6 分/块</span>
             </div>
             <div className="shop-grid-2">
               {shop.colorUpgrades.map((item) => {
                 const meta = COLOR_META[item.color];
                 const lvl = colorPool.levels[item.color];
+                const curVal = 8 + (lvl - 1) * 6;
+                const nextVal = 8 + lvl * 6;
                 const disabled = item.sold || gold < item.price;
                 return (
                   <button
@@ -186,7 +184,7 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
                       </span>
                     </div>
                     <p className="shop-item-desc">
-                      单块基础分 {lvl * 10} → {(lvl + 1) * 10}（当前占比 {percents[item.color]}%）
+                      单块基础分 {curVal} → {nextVal}（当前占比 {percents[item.color]}%）
                     </p>
                   </button>
                 );
@@ -194,17 +192,20 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
             </div>
           </div>
 
-          {/* Tile Pool Services */}
+          {/* Rare Tile Pool Services */}
           <div className="shop-block">
             <div className="shop-block-head">
-              <span>配色池改造（纯色叠乘流核心）</span>
+              <span>稀有黑市改造（非每轮必出）</span>
               <span className="muted-text">当前 {activeColors.length} 色存活</span>
             </div>
             <div className="shop-grid-2">
               <button
                 type="button"
-                className={`shop-item-card ${shop.deleteColorSold ? 'is-sold' : ''}`}
+                className={`shop-item-card ${
+                  shop.deleteColorSold || !shop.deleteColorOffered ? 'is-sold' : ''
+                }`}
                 disabled={
+                  !shop.deleteColorOffered ||
                   !shop.canDeleteColor ||
                   shop.deleteColorSold ||
                   gold < shop.deleteColorPrice
@@ -215,24 +216,32 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
               >
                 <div className="shop-item-top">
                   <Trash2 size={18} color="#f472b6" />
-                  <span className="shop-item-name">永久删色券</span>
+                  <span className="shop-item-name">永久删色券（稀有）</span>
                   <span className="shop-price">
                     {shop.deleteColorSold
                       ? '已用'
                       : !shop.canDeleteColor
-                      ? '已达下限3色'
+                      ? '已达3色下限'
+                      : !shop.deleteColorOffered
+                      ? '本轮缺货'
                       : `${shop.deleteColorPrice}G`}
                   </span>
                 </div>
                 <p className="shop-item-desc">
-                  永久移除 1 种颜色！触发「减色棱镜」乘区并极大提升全屏连消概率。
+                  {shop.deleteColorOffered
+                    ? '本轮稀有上架！永久移除 1 种颜色，极大拉高连消与纯色倍率。'
+                    : '黑市稀有紧俏货，第 2 关起随机概率上架（也可尝试刷新商店碰运气）。'}
                 </p>
               </button>
 
               <button
                 type="button"
-                className={`shop-item-card ${shop.tiltSold ? 'is-sold' : ''}`}
-                disabled={shop.tiltSold || gold < shop.tiltPrice}
+                className={`shop-item-card ${
+                  shop.tiltSold || !shop.tiltOffered ? 'is-sold' : ''
+                }`}
+                disabled={
+                  !shop.tiltOffered || shop.tiltSold || gold < shop.tiltPrice
+                }
                 onClick={() => {
                   setTiltFrom(null);
                   setMode((m) => (m === 'tilt' ? 'none' : 'tilt'));
@@ -242,49 +251,56 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
                   <span className="shop-item-icon">⚖️</span>
                   <span className="shop-item-name">色彩倾斜调配</span>
                   <span className="shop-price">
-                    {shop.tiltSold ? '已用' : `${shop.tiltPrice}G`}
+                    {shop.tiltSold
+                      ? '已用'
+                      : !shop.tiltOffered
+                      ? '本轮缺货'
+                      : `${shop.tiltPrice}G`}
                   </span>
                 </div>
                 <p className="shop-item-desc">
-                  将一种副色占比 -10%，转移给你的主色 +10%，更容易单色狂热。
+                  将一种副色占比 -8%，转移给指定主色 +8%，稳步塑造主色盘面。
                 </p>
               </button>
             </div>
 
-            {mode === 'delete' && !shop.deleteColorSold && shop.canDeleteColor && (
-              <div className="service-picker">
-                <div className="service-picker-title">
-                  选择要<strong>永久移除</strong>的颜色（扣 {shop.deleteColorPrice}G）：
+            {mode === 'delete' &&
+              shop.deleteColorOffered &&
+              !shop.deleteColorSold &&
+              shop.canDeleteColor && (
+                <div className="service-picker">
+                  <div className="service-picker-title">
+                    选择要<strong>永久移除</strong>的颜色（扣 {shop.deleteColorPrice}G）：
+                  </div>
+                  <div className="color-btn-row">
+                    {activeColors.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        className="color-pick-btn"
+                        style={{ borderColor: COLOR_META[c].hex }}
+                        onClick={() => {
+                          onDeleteColor(c, shop.deleteColorPrice);
+                          setMode('none');
+                        }}
+                      >
+                        <span
+                          className="color-dot"
+                          style={{ background: COLOR_META[c].hex }}
+                        />
+                        移除{COLOR_META[c].shortName} ({percents[c]}%)
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="color-btn-row">
-                  {activeColors.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className="color-pick-btn"
-                      style={{ borderColor: COLOR_META[c].hex }}
-                      onClick={() => {
-                        onDeleteColor(c, shop.deleteColorPrice);
-                        setMode('none');
-                      }}
-                    >
-                      <span
-                        className="color-dot"
-                        style={{ background: COLOR_META[c].hex }}
-                      />
-                      移除{COLOR_META[c].shortName} ({percents[c]}%)
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+              )}
 
-            {mode === 'tilt' && !shop.tiltSold && (
+            {mode === 'tilt' && shop.tiltOffered && !shop.tiltSold && (
               <div className="service-picker">
                 {!tiltFrom ? (
                   <>
                     <div className="service-picker-title">
-                      第 1 步：选择要<strong>减少 -10%</strong> 的颜色：
+                      第 1 步：选择要<strong>减少 -8%</strong> 的颜色：
                     </div>
                     <div className="color-btn-row">
                       {activeColors

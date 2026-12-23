@@ -2,6 +2,7 @@ import {
   ALL_COLORS,
   BOARD_SIZE,
   BossId,
+  ClearKind,
   ColorPoolState,
   FxEvent,
   GemColor,
@@ -28,14 +29,15 @@ export interface TurnContext {
   board: Tile[][];
   colorPool: ColorPoolState;
   relics: OwnedRelic[];
+  maxRelicSlots: number;
   gold: number;
   isBoss: boolean;
   bossId: BossId;
   bossBannedColor: GemColor;
-  movesTakenThisStage: number; // after this move if move-consuming
+  movesTakenThisStage: number;
   movesLeftAfter: number;
   comboMovesRestoredThisStage: number;
-  isMoveAction: boolean; // false for free consumables
+  isMoveAction: boolean;
   currentStageScore: number;
   targetScore: number;
 }
@@ -63,12 +65,15 @@ export function getTileBaseChips(
   if (isBoss && bossId === 'color_ban' && color === bossBannedColor) {
     return 0;
   }
-  let base = pool.levels[color] * 10;
+  let base = 8 + (pool.levels[color] - 1) * 6;
   if (color === 'blue' && relicIds.has('azure_crystal')) {
-    base += 10;
+    base += 6;
+  }
+  if ((color === 'green' || color === 'purple') && relicIds.has('emerald_heart')) {
+    base += 5;
   }
   if (relicIds.has('dominant_amp') && color === getDominantColor(pool)) {
-    base += 15;
+    base += 8;
   }
   if (isGold) {
     base *= 2;
@@ -85,10 +90,19 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
   let mult = 1.0;
   let combo = 0;
   let goldEarnedInTurn = 0;
+  let goldSpentInTurn = 0;
   let movesRestoredInTurn = 0;
   let totalTilesCleared = 0;
   let maxComboReached = 0;
   let wasOverload = false;
+  let hadFourPlusMatch = false;
+  let hadBombOrLightning = false;
+  let bombsDetonatedInTurn = 0;
+  let chainFusionCount = 0;
+  let crimsonLightningCount = 0;
+  let aftershockRespawned = false;
+  let midasTriggered = false;
+  let tempoRestoredThisTurn = false;
 
   const clearedColorCounts: Record<GemColor, number> = {
     red: 0,
@@ -120,15 +134,6 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
     if (board[r2][c2].special === 'bomb') {
       initialBombs.push({ row: r2, col: c2 });
     }
-
-    frames.push({
-      board: cloneBoard(board),
-      chips,
-      mult,
-      combo,
-      fx: [],
-      durationMs: 130
-    });
   } else if (action.type === 'detonate_bomb') {
     initialBombs.push({ row: action.row, col: action.col });
   } else if (action.type === 'mini_bomb') {
@@ -138,9 +143,8 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
   }
 
   const bombRadius = relicIds.has('chain_fusion') ? 2 : 1;
-  const cascadeMultStep = relicIds.has('cascade_amp') ? 2.5 : 1.0;
+  const cascadeMultStep = relicIds.has('cascade_amp') ? 0.75 : 0.35;
 
-  // Cascade Loop
   let pendingBombs = [...initialBombs];
   let firstPass = true;
 
@@ -157,6 +161,7 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
 
     const waveFx: FxEvent[] = [];
     const clearedKeys = new Set<string>();
+    const clearKinds = new Map<string, ClearKind>();
     const spawnedBombs = new Map<string, GemColor>();
     const lightningCols: number[] = [];
     const waveBombQueue: { row: number; col: number; fromChain: boolean; isExternal?: boolean }[] =
@@ -169,14 +174,24 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
     // 1. Cascade bonus (Wave 2+)
     if (combo >= 2) {
       const shackleBlocked =
-        ctx.isBoss && ctx.bossId === 'gravity_shackle' && combo > 3;
+        ctx.isBoss && ctx.bossId === 'gravity_shackle' && combo > 2;
       if (!shackleBlocked) {
         mult = roundMult(mult + cascadeMultStep);
       }
+      if (combo >= 3) {
+        waveFx.push({
+          type: 'banner',
+          text: `${combo}× 狂潮连消!`,
+          color: combo >= 5 ? '#f472b6' : '#facc15'
+        });
+      }
       if (
+        !tempoRestoredThisTurn &&
+        combo >= 3 &&
         relicIds.has('perpetual_tempo') &&
-        ctx.comboMovesRestoredThisStage + movesRestoredInTurn < 4
+        ctx.comboMovesRestoredThisStage + movesRestoredInTurn < 2
       ) {
+        tempoRestoredThisTurn = true;
         movesRestoredInTurn += 1;
         waveFx.push({
           type: 'popup',
@@ -193,10 +208,19 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
     for (const group of matchGroups) {
       let groupChips = 0;
       let goldInGroup = 0;
+      if (group.isFourPlus) hadFourPlusMatch = true;
+
+      // Energy beam connecting matched cells!
+      waveFx.push({
+        type: 'match_beam',
+        cells: group.cells,
+        color: COLOR_META[group.color].hex
+      });
 
       for (const cell of group.cells) {
         const key = `${cell.row},${cell.col}`;
         clearedKeys.add(key);
+        clearKinds.set(key, 'match');
         const tile = board[cell.row][cell.col];
         const tileChips = getTileBaseChips(
           tile.color,
@@ -235,7 +259,6 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           color: COLOR_META[group.color].hex
         });
 
-        // Adjacent ice / monolith shatter
         const adj = [
           [cell.row - 1, cell.col],
           [cell.row + 1, cell.col],
@@ -249,12 +272,13 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           const adjTile = board[ar][ac];
           if (adjTile.isMonolith) {
             clearedKeys.add(aKey);
+            clearKinds.set(aKey, 'bomb');
             waveIceOrMonolithBroken += 1;
             waveFx.push({
               type: 'monolith_break',
               row: ar,
               col: ac,
-              color: '#a855f7'
+              color: '#c084fc'
             });
             waveFx.push({
               type: 'popup',
@@ -276,27 +300,28 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         }
       }
 
-      // Shape bonus
+      // Tightened shape bonus
       if (group.isFiveOrShape) {
-        groupChips += 50;
-        mult = roundMult(mult + 2.5);
-      } else if (group.isFourPlus) {
-        groupChips += 20;
+        groupChips += 35;
         mult = roundMult(mult + 1.0);
+        waveFx.push({ type: 'shake', intensity: 6 });
+      } else if (group.isFourPlus) {
+        groupChips += 15;
+        mult = roundMult(mult + 0.4);
+        waveFx.push({ type: 'shake', intensity: 3 });
       }
 
       chips += groupChips;
 
-      // Gold Rush relic
       if (goldInGroup > 0 && relicIds.has('gold_rush')) {
         goldEarnedInTurn += goldInGroup;
-        mult = roundMult(mult + 1.5 * goldInGroup);
+        mult = roundMult(mult + 0.6 * goldInGroup);
         waveFx.push({
           type: 'popup',
           row: group.anchor.row,
           col: group.anchor.col,
           color: '#fde047',
-          text: `+${goldInGroup}G  +${(1.5 * goldInGroup).toFixed(1)}×`
+          text: `+${goldInGroup}G  +${(0.6 * goldInGroup).toFixed(1)}×`
         });
       } else if (groupChips > 0) {
         waveFx.push({
@@ -306,11 +331,11 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           color: COLOR_META[group.color].hex,
           text: `+${groupChips}`,
           subtext: group.isFiveOrShape
-            ? '5消 +2.5×'
+            ? '5消 +1.0×'
             : group.isFourPlus
-            ? '4消 +1×'
+            ? '4消 +0.4×'
             : combo >= 2
-            ? `${combo}连消!`
+            ? `${combo}连消`
             : undefined
         });
       } else {
@@ -323,16 +348,16 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         });
       }
 
-      // Harmonic Resonance (consecutive same-color match)
+      // Harmonic Resonance (rebalanced to linear +1.2 Mult!)
       if (relicIds.has('harmonic_resonance')) {
         if (lastMatchedColor === group.color) {
-          mult = roundMult(mult * 1.5);
+          mult = roundMult(mult + 1.2);
           waveFx.push({
             type: 'popup',
             row: Math.max(0, group.anchor.row - 1),
             col: group.anchor.col,
             color: '#38bdf8',
-            text: '同频 ×1.5!'
+            text: '同频 +1.2×'
           });
         }
         lastMatchedColor = group.color;
@@ -345,6 +370,12 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         const aKey = `${group.anchor.row},${group.anchor.col}`;
         spawnedBombs.set(aKey, group.color);
         waveFx.push({
+          type: 'gold_spark',
+          row: group.anchor.row,
+          col: group.anchor.col,
+          color: '#fb923c'
+        });
+        waveFx.push({
           type: 'popup',
           row: group.anchor.row,
           col: group.anchor.col,
@@ -353,23 +384,24 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         });
       }
 
-      // Crimson Storm: Red match 25% lightning column
+      // Crimson Storm: Red match 20% lightning column (cap 2/turn)
       if (
         relicIds.has('crimson_storm') &&
         group.color === 'red' &&
-        Math.random() < 0.25
+        crimsonLightningCount < 2 &&
+        Math.random() < 0.2
       ) {
+        crimsonLightningCount += 1;
         const targetCol = Math.floor(Math.random() * BOARD_SIZE);
         lightningCols.push(targetCol);
       }
     }
 
-    // 3. Process Bombs & Lightning Chains (BFS!)
+    // 3. Process Bombs & Lightning Chains
     const detonatedBombKeys = new Set<string>();
-    const aftershockPendingCount = { count: 0 };
+    let aftershockSpawnThisWave = false;
 
     while (waveBombQueue.length > 0 || lightningCols.length > 0) {
-      // Handle Bombs
       while (waveBombQueue.length > 0) {
         const b = waveBombQueue.shift()!;
         const bKey = `${b.row},${b.col}`;
@@ -377,23 +409,25 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         if (!b.isExternal) {
           detonatedBombKeys.add(bKey);
           clearedKeys.add(bKey);
+          clearKinds.set(bKey, 'bomb');
         }
+        hadBombOrLightning = true;
+        bombsDetonatedInTurn += 1;
         waveSfx = 'bomb';
 
-        if (b.fromChain && relicIds.has('chain_fusion')) {
-          mult = roundMult(mult * 2.0);
+        if (b.fromChain && relicIds.has('chain_fusion') && chainFusionCount < 3) {
+          chainFusionCount += 1;
+          mult = roundMult(mult * 1.35);
           waveFx.push({
-            type: 'popup',
-            row: b.row,
-            col: b.col,
-            color: '#ff6b4a',
-            text: '连环聚变 ×2!'
+            type: 'banner',
+            text: '☢️ 连环聚变 ×1.35!',
+            color: '#ff5c4d'
           });
         }
 
         if (relicIds.has('blast_capacitor')) {
-          chips += 60;
-          mult = roundMult(mult + 2.0);
+          chips += 30;
+          mult = roundMult(mult + 0.8);
         }
 
         const rRad = b.isExternal ? 1 : bombRadius;
@@ -402,11 +436,11 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           row: b.row,
           col: b.col,
           radius: rRad,
-          color: '#ff6b4a'
+          color: '#ff5c4d'
         });
         waveFx.push({
           type: 'shake',
-          intensity: rRad >= 2 || b.fromChain ? 10 : 6
+          intensity: rRad >= 2 || b.fromChain ? 14 : 9
         });
 
         let bombChips = 0;
@@ -423,10 +457,11 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
               continue;
             }
             clearedKeys.add(k);
+            clearKinds.set(k, 'bomb');
 
             if (t.isMonolith) {
               waveIceOrMonolithBroken += 1;
-              waveFx.push({ type: 'monolith_break', row: r, col: c, color: '#a855f7' });
+              waveFx.push({ type: 'monolith_break', row: r, col: c, color: '#c084fc' });
             } else {
               if (t.isFrozen) {
                 waveIceOrMonolithBroken += 1;
@@ -458,7 +493,6 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           }
         }
 
-        // Also score the detonating bomb tile itself if not external and wasn't counted
         if (!b.isExternal) {
           const selfTile = board[b.row][b.col];
           if (selfTile.color) {
@@ -477,7 +511,7 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         chips += bombChips;
         if (bombGold > 0 && relicIds.has('gold_rush')) {
           goldEarnedInTurn += bombGold;
-          mult = roundMult(mult + 1.5 * bombGold);
+          mult = roundMult(mult + 0.6 * bombGold);
         }
 
         waveFx.push({
@@ -488,26 +522,32 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           text: `💥 +${bombChips}`
         });
 
-        if (relicIds.has('aftershock_core') && Math.random() < 0.35) {
-          aftershockPendingCount.count += 1;
+        if (
+          !aftershockRespawned &&
+          relicIds.has('aftershock_core') &&
+          Math.random() < 0.25
+        ) {
+          aftershockRespawned = true;
+          aftershockSpawnThisWave = true;
         }
       }
 
-      // Handle Lightning Columns
       while (lightningCols.length > 0) {
         const col = lightningCols.shift()!;
+        hadBombOrLightning = true;
         waveSfx = 'lightning';
         waveFx.push({ type: 'lightning', col, color: '#38bdf8' });
-        waveFx.push({ type: 'shake', intensity: 7 });
+        waveFx.push({ type: 'banner', text: '⚡ 赤红落雷!', color: '#38bdf8' });
+        waveFx.push({ type: 'shake', intensity: 10 });
 
         if (relicIds.has('blast_capacitor')) {
-          chips += 60;
-          mult = roundMult(mult + 2.0);
+          chips += 30;
+          mult = roundMult(mult + 0.8);
         }
 
         let boltChips = 0;
         let boltGold = 0;
-        const teslaMult = relicIds.has('tesla_coil') ? 2 : 1;
+        const teslaMult = relicIds.has('tesla_coil') ? 1.5 : 1;
 
         for (let r = 0; r < BOARD_SIZE; r++) {
           const k = `${r},${col}`;
@@ -515,15 +555,16 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           if (t.special === 'bomb' && !detonatedBombKeys.has(k)) {
             waveBombQueue.push({ row: r, col, fromChain: true });
             if (relicIds.has('tesla_coil')) {
-              mult = roundMult(mult + 3.0);
+              mult = roundMult(mult + 1.5);
             }
           }
           if (clearedKeys.has(k)) continue;
           clearedKeys.add(k);
+          clearKinds.set(k, 'lightning');
 
           if (t.isMonolith) {
             waveIceOrMonolithBroken += 1;
-            waveFx.push({ type: 'monolith_break', row: r, col, color: '#a855f7' });
+            waveFx.push({ type: 'monolith_break', row: r, col, color: '#c084fc' });
           } else {
             if (t.isFrozen) {
               waveIceOrMonolithBroken += 1;
@@ -531,7 +572,7 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
             }
             if (t.color) {
               clearedColorCounts[t.color] += 1;
-              boltChips +=
+              boltChips += Math.round(
                 getTileBaseChips(
                   t.color,
                   t.isGold,
@@ -540,7 +581,8 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
                   ctx.isBoss,
                   ctx.bossId,
                   ctx.bossBannedColor
-                ) * teslaMult;
+                ) * teslaMult
+              );
               waveFx.push({
                 type: 'burst',
                 row: r,
@@ -555,7 +597,7 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         chips += boltChips;
         if (boltGold > 0 && relicIds.has('gold_rush')) {
           goldEarnedInTurn += boltGold;
-          mult = roundMult(mult + 1.5 * boltGold);
+          mult = roundMult(mult + 0.6 * boltGold);
         }
         waveFx.push({
           type: 'popup',
@@ -567,34 +609,30 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
       }
     }
 
-    // 4. Icebreaker Maul trigger
+    // 4. Icebreaker Maul (additive rebalanced)
     if (waveIceOrMonolithBroken > 0 && relicIds.has('icebreaker_maul')) {
-      chips += 120 * waveIceOrMonolithBroken;
-      mult = roundMult(mult * Math.pow(1.8, waveIceOrMonolithBroken));
+      chips += 60 * waveIceOrMonolithBroken;
+      mult = roundMult(mult + 1.5 * waveIceOrMonolithBroken);
       waveFx.push({
         type: 'popup',
         row: 2,
         col: 3,
         color: '#7dd3fc',
-        text: `破冰重锤 ×${Math.pow(1.8, waveIceOrMonolithBroken).toFixed(1)}!`
+        text: `破冰 +${(1.5 * waveIceOrMonolithBroken).toFixed(1)}×`
       });
     }
 
     totalTilesCleared += clearedKeys.size;
 
-    // 5. Midas Touch: turn 1 surviving normal tile into Gold
-    if (relicIds.has('midas_touch') && matchGroups.length > 0) {
+    // 5. Midas Touch (once per move)
+    if (!midasTriggered && relicIds.has('midas_touch') && matchGroups.length > 0) {
+      midasTriggered = true;
       const candidates: Tile[] = [];
       for (let r = 0; r < BOARD_SIZE; r++) {
         for (let c = 0; c < BOARD_SIZE; c++) {
           const k = `${r},${c}`;
           const t = board[r][c];
-          if (
-            !clearedKeys.has(k) &&
-            !t.isMonolith &&
-            !t.isGold &&
-            t.color
-          ) {
+          if (!clearedKeys.has(k) && !t.isMonolith && !t.isGold && t.color) {
             candidates.push(t);
           }
         }
@@ -612,22 +650,30 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
       }
     }
 
-    // Frame A: Pop / Blast moment
+    // Build Frame A board with visible CLEARING / BLAST FLASH state on every popped tile!
+    const clearingBoard = cloneBoard(board, true);
+    for (const k of clearedKeys) {
+      const [rStr, cStr] = k.split(',');
+      const r = Number(rStr);
+      const c = Number(cStr);
+      clearingBoard[r][c].isClearing = true;
+      clearingBoard[r][c].clearKind = clearKinds.get(k) ?? 'match';
+    }
+
     frames.push({
-      board: cloneBoard(board),
+      board: clearingBoard,
       chips,
       mult,
       combo,
       fx: waveFx,
       sfx: waveSfx,
-      durationMs: 250
+      durationMs: waveSfx === 'bomb' || waveSfx === 'lightning' ? 340 : 280
     });
 
-    // Apply Gravity & Refill
+    // Apply Gravity & Refill with real dropRows distances
     board = applyGravityAndRefill(board, clearedKeys, ctx.colorPool, spawnedBombs);
 
-    // Aftershock Core: spawn extra bombs on random normal tiles
-    if (aftershockPendingCount.count > 0) {
+    if (aftershockSpawnThisWave) {
       const normalCells: { row: number; col: number }[] = [];
       for (let r = 0; r < BOARD_SIZE; r++) {
         for (let c = 0; c < BOARD_SIZE; c++) {
@@ -637,30 +683,29 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           }
         }
       }
-      for (let i = 0; i < aftershockPendingCount.count && normalCells.length > 0; i++) {
-        const idx = Math.floor(Math.random() * normalCells.length);
-        const pos = normalCells.splice(idx, 1)[0];
+      if (normalCells.length > 0) {
+        const pos = normalCells[Math.floor(Math.random() * normalCells.length)];
         board[pos.row][pos.col].special = 'bomb';
         board[pos.row][pos.col].justTransformed = true;
       }
     }
 
-    // Frame B: Post-Gravity Refill
+    // Frame B: Visible Gravity Drop & Landing
     frames.push({
-      board: cloneBoard(board),
+      board: cloneBoard(board, true),
       chips,
       mult,
       combo,
       fx: [],
-      durationMs: 180
+      durationMs: 240
     });
   }
 
-  // Overload Finisher if board still has matches at wave 15!
+  // Overload Finisher (rebalanced: +120 Chips, ×1.4 Mult)
   if (combo >= MAX_CASCADE_WAVES && findMatchGroups(board).length > 0) {
     wasOverload = true;
-    chips += 300;
-    mult = roundMult(mult * 2.0);
+    chips += 120;
+    mult = roundMult(mult * 1.4);
     board = stabilizeBoardNoMatches(board, ctx.colorPool);
     frames.push({
       board: cloneBoard(board),
@@ -669,18 +714,11 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
       combo,
       fx: [
         { type: 'overload', color: '#f472b6' },
-        { type: 'shake', intensity: 14 },
-        {
-          type: 'popup',
-          row: 3,
-          col: 3,
-          color: '#f472b6',
-          text: '⚡ OVERLOAD 过载!',
-          subtext: '+300 分  ×2.0 倍率'
-        }
+        { type: 'shake', intensity: 16 },
+        { type: 'banner', text: '⚡ OVERLOAD 过载 ×1.4!', color: '#f472b6' }
       ],
       sfx: 'overload',
-      durationMs: 420
+      durationMs: 460
     });
   }
 
@@ -701,38 +739,61 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
   const missingColorsOnBoard = ALL_COLORS.filter(
     (c) => currentBoardCounts[c] === 0
   ).length;
+  const emptyRelicSlots = Math.max(0, ctx.maxRelicSlots - ctx.relics.length);
 
-  const effectiveGoldNow = ctx.gold + goldEarnedInTurn;
+  let effectiveGoldNow = ctx.gold + goldEarnedInTurn;
 
   for (const relic of ctx.relics) {
     let badgeText: string | null = null;
 
     switch (relic.defId) {
       case 'chromatic_purity': {
-        chips += 30;
-        badgeText = '+30 分';
+        chips += 18;
+        badgeText = '+18 分';
+        break;
+      }
+      case 'shrapnel_prism': {
+        if (hadBombOrLightning) {
+          chips += 40;
+          badgeText = '+40 分';
+        }
+        break;
+      }
+      case 'volatile_stock': {
+        if (bombsDetonatedInTurn === 0) {
+          chips += 20;
+          badgeText = '+20 分';
+        }
+        break;
+      }
+      case 'heavy_anvil': {
+        if (combo === 1) {
+          chips += 45;
+          mult = roundMult(mult + 1.0);
+          badgeText = '+45 +1×';
+        }
         break;
       }
       case 'overload_engine': {
-        const stacks = Math.floor(chips / 200);
+        const stacks = Math.floor(chips / 250);
         if (stacks > 0) {
-          const addM = stacks * 2.0;
+          const addM = roundMult(stacks * 1.2);
           mult = roundMult(mult + addM);
-          badgeText = `+${addM.toFixed(0)}×`;
+          badgeText = `+${addM}×`;
         }
         break;
       }
       case 'doomsday_fuse': {
-        if (totalTilesCleared >= 15) {
-          mult = roundMult(mult * 2.0);
-          badgeText = '×2.0';
+        if (totalTilesCleared >= 18) {
+          mult = roundMult(mult * 1.5);
+          badgeText = '×1.5';
         }
         break;
       }
       case 'subtractive_prism': {
         const removed = ctx.colorPool.removedColors.length;
         if (removed > 0) {
-          const factor = Math.pow(1.5, removed);
+          const factor = Math.pow(1.35, removed);
           mult = roundMult(mult * factor);
           badgeText = `×${factor.toFixed(2)}`;
         }
@@ -740,17 +801,24 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
       }
       case 'monochrome_frenzy': {
         if (
-          totalColoredCleared >= 3 &&
-          maxSingleColorCleared / totalColoredCleared >= 0.7
+          totalColoredCleared >= 6 &&
+          maxSingleColorCleared / totalColoredCleared >= 0.75
         ) {
-          mult = roundMult(mult * 2.0);
-          badgeText = '×2.0';
+          mult = roundMult(mult * 1.45);
+          badgeText = '×1.45';
+        }
+        break;
+      }
+      case 'spectrum_tax': {
+        if (distinctColorsCleared === 1 && totalColoredCleared >= 3) {
+          mult = roundMult(mult * 1.6);
+          badgeText = '×1.6';
         }
         break;
       }
       case 'absolute_zero': {
         if (missingColorsOnBoard > 0) {
-          const factor = Math.pow(1.6, missingColorsOnBoard);
+          const factor = Math.pow(1.3, missingColorsOnBoard);
           mult = roundMult(mult * factor);
           badgeText = `×${factor.toFixed(2)}`;
         }
@@ -759,7 +827,8 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
       case 'compound_vault': {
         const tens = Math.floor(effectiveGoldNow / 10);
         if (tens > 0) {
-          const factor = 1 + tens * 0.35;
+          const bonus = Math.min(1.2, tens * 0.15);
+          const factor = 1 + bonus;
           mult = roundMult(mult * factor);
           badgeText = `×${factor.toFixed(2)}`;
         }
@@ -771,15 +840,63 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
           (ctx.movesTakenThisStage === 1 ||
             ctx.movesLeftAfter + movesRestoredInTurn === 0)
         ) {
-          mult = roundMult(mult * 2.0);
-          badgeText = '×2.0';
+          mult = roundMult(mult * 1.4);
+          badgeText = '×1.4';
+        }
+        break;
+      }
+      case 'blood_coin': {
+        if (ctx.isMoveAction && effectiveGoldNow >= 2) {
+          effectiveGoldNow -= 2;
+          goldSpentInTurn += 2;
+          mult = roundMult(mult * 1.55);
+          badgeText = '-2G ×1.55';
+        }
+        break;
+      }
+      case 'last_stand': {
+        if (ctx.movesLeftAfter + movesRestoredInTurn <= 3) {
+          mult = roundMult(mult * 1.6);
+          badgeText = '×1.6';
         }
         break;
       }
       case 'rainbow_catalyst': {
-        if (distinctColorsCleared >= 3) {
-          mult = roundMult(mult * 1.8);
-          badgeText = '×1.8';
+        if (distinctColorsCleared >= 4) {
+          mult = roundMult(mult * 1.45);
+          badgeText = '×1.45';
+        }
+        break;
+      }
+      case 'minimalist_seal': {
+        if (emptyRelicSlots > 0) {
+          const factor = Math.pow(1.25, emptyRelicSlots);
+          mult = roundMult(mult * factor);
+          badgeText = `×${factor.toFixed(2)}`;
+        }
+        break;
+      }
+      case 'four_match_oath': {
+        if (hadFourPlusMatch) {
+          mult = roundMult(mult * 1.45);
+          badgeText = '×1.45';
+        }
+        break;
+      }
+      case 'glass_prism': {
+        if (chips >= 300) {
+          mult = roundMult(mult * 1.7);
+          badgeText = '×1.7!';
+        } else {
+          mult = roundMult(Math.max(0.5, mult * 0.8));
+          badgeText = '×0.8 裂';
+        }
+        break;
+      }
+      case 'boss_slayer': {
+        if (ctx.isBoss) {
+          mult = roundMult(mult * 1.45);
+          badgeText = '×1.45';
         }
         break;
       }
@@ -795,43 +912,48 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         activeRelicId: relic.instanceId,
         activeRelicBadge: badgeText,
         sfx: 'relic',
-        durationMs: 260
+        durationMs: 280
       });
     }
   }
 
-  // Boss Monolith Penalty Check
+  // Boss Monolith Penalty Check (×0.60 per monolith)
   const remainingMonoliths = countMonoliths(board);
   const bossPenaltyMult =
-    ctx.isBoss && remainingMonoliths > 0 ? Math.pow(0.65, remainingMonoliths) : 1.0;
+    ctx.isBoss && remainingMonoliths > 0 ? Math.pow(0.6, remainingMonoliths) : 1.0;
 
   const finalTurnScore = Math.floor(chips * mult * bossPenaltyMult);
 
-  // Slam Frame
+  // Slam Frame with big score impact!
   frames.push({
     board: cloneBoard(board),
     chips,
     mult: roundMult(mult * bossPenaltyMult),
     combo,
     fx: [
-      { type: 'shake', intensity: finalTurnScore >= 5000 ? 12 : finalTurnScore >= 1000 ? 7 : 4 },
       {
-        type: 'popup',
-        row: 3,
-        col: 3,
-        color: '#facc15',
+        type: 'shake',
+        intensity:
+          finalTurnScore >= 4000 ? 15 : finalTurnScore >= 1000 ? 9 : 4
+      },
+      {
+        type: 'score_slam',
+        color: finalTurnScore >= 2000 ? '#f472b6' : '#facc15',
         text: `+${finalTurnScore.toLocaleString()}`,
         subtext:
           bossPenaltyMult < 1
             ? `石碑压制 ×${bossPenaltyMult.toFixed(2)}`
-            : '总池清算!'
+            : finalTurnScore >= 2000
+            ? '🔥 超级清算!'
+            : '总池清算'
       }
     ],
     sfx: 'slam',
-    durationMs: 360
+    durationMs: 420,
+    isSlamFrame: true
   });
 
-  // Boss Frost Trigger every 3 moves (only if stage not yet cleared)
+  // Boss Frost Trigger every 2 moves (more intense!)
   const projectedScore = ctx.currentStageScore + finalTurnScore;
   let bossFreezeTriggered: { row: number; col: number }[] | undefined;
 
@@ -840,7 +962,7 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
     ctx.isBoss &&
     (ctx.bossId === 'frost_core' || ctx.bossId === 'prism_tyrant') &&
     ctx.movesTakenThisStage > 0 &&
-    ctx.movesTakenThisStage % 3 === 0 &&
+    ctx.movesTakenThisStage % 2 === 0 &&
     projectedScore < ctx.targetScore
   ) {
     const candidates: { row: number; col: number }[] = [];
@@ -868,11 +990,9 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
     }
     if (bossFreezeTriggered.length > 0) {
       freezeFx.push({
-        type: 'popup',
-        row: 2,
-        col: 3,
+        type: 'banner',
         color: '#7dd3fc',
-        text: '🧊 Boss 冰封 ×2!'
+        text: '🧊 BOSS 极寒冰封 ×2!'
       });
       frames.push({
         board: cloneBoard(board),
@@ -881,12 +1001,11 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
         combo,
         fx: freezeFx,
         sfx: 'ice',
-        durationMs: 320
+        durationMs: 360
       });
     }
   }
 
-  // Ensure no deadlock on board
   if (!findAnyValidMove(board)) {
     board = shuffleBoardSafely(board, ctx.colorPool);
     frames.push({
@@ -896,14 +1015,12 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
       combo,
       fx: [
         {
-          type: 'popup',
-          row: 3,
-          col: 3,
+          type: 'banner',
           color: '#c084fc',
-          text: '🔀 无可消步·自动洗牌'
+          text: '🔀 无可消步 · 自动洗牌'
         }
       ],
-      durationMs: 320
+      durationMs: 340
     });
   }
 
@@ -915,6 +1032,7 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
     bossPenaltyMult,
     finalTurnScore,
     goldEarnedInTurn,
+    goldSpentInTurn,
     movesRestoredInTurn,
     totalTilesCleared,
     maxComboReached,
