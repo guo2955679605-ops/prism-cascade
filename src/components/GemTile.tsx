@@ -17,10 +17,10 @@ interface GemTileProps {
   swapOffset?: SwapVisualOffset;
 }
 
-function renderGemSvg(color: GemColor, isGold: boolean) {
+function renderGemSvg(tileId: string, color: GemColor, isGold: boolean) {
   const meta = COLOR_META[color];
-  const gradId = `g_${color}`;
-  const hiId = `hi_${color}`;
+  const gradId = `g_${tileId}`;
+  const hiId = `hi_${tileId}`;
 
   return (
     <svg viewBox="0 0 64 64" className="gem-svg" aria-hidden="true">
@@ -204,7 +204,7 @@ export const GemTile: React.FC<GemTileProps> = React.memo(
           .join(' ')}
         style={animStyle}
       >
-        {renderGemSvg(color, tile.isGold)}
+        {renderGemSvg(tile.id, color, tile.isGold)}
 
         {tile.isGold && (
           <span className="tile-gold-tag" aria-label="黄金方块 2倍基础分">

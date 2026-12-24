@@ -1026,7 +1026,7 @@ export function resolveTurn(ctx: TurnContext, action: TurnAction): TurnResolutio
 
   return {
     frames,
-    finalBoard: board,
+    finalBoard: cloneBoard(board, false),
     totalChips: chips,
     totalMult: mult,
     bossPenaltyMult,

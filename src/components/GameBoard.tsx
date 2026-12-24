@@ -236,7 +236,6 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
     if (Math.abs(dx) < threshold && Math.abs(dy) < threshold) return;
 
-    start.swiped = true;
     let nr = start.row;
     let nc = start.col;
     if (Math.abs(dx) > Math.abs(dy)) {
@@ -247,6 +246,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
     if (nr < 0 || nr >= BOARD_SIZE || nc < 0 || nc >= BOARD_SIZE) return;
 
+    start.swiped = true;
     setSelected(null);
     triggerSwapWithSlide(
       start.row,
@@ -261,7 +261,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     const start = pointerStartRef.current;
     pointerStartRef.current = null;
     if (start && start.swiped) return;
-    handleCellAction(row, col);
+    handleCellAction(start ? start.row : row, start ? start.col : col);
   };
 
   const shakeStyle =
@@ -309,7 +309,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 (hintMove.r2 === r && hintMove.c2 === c));
             return (
               <button
-                key={`${tile.id}_${tile.isClearing ? 'clr' : tile.dropRows ?? 0}`}
+                key={`${r}_${c}`}
                 type="button"
                 className="board-cell"
                 onPointerDown={(e) => handlePointerDown(e, r, c)}
@@ -318,6 +318,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 aria-label={`第${r + 1}行第${c + 1}列`}
               >
                 <GemTile
+                  key={`${tile.id}_${tile.isClearing ? 'clr' : tile.dropRows ?? 0}`}
                   tile={tile}
                   isSelected={isSelected}
                   isBannedColor={isBanned}
