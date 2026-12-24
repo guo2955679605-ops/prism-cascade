@@ -30,6 +30,17 @@ class SoundEngine {
     return this.ctx;
   }
 
+  private vibrate(pattern: number | number[]): void {
+    if (this.muted) return;
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(pattern);
+      } catch {
+        // ignore unsupported browser vibration errors
+      }
+    }
+  }
+
   public unlock(): void {
     this.ensureContext();
   }
@@ -69,6 +80,7 @@ class SoundEngine {
   }
 
   public playInvalid(): void {
+    this.vibrate([18, 28, 18]);
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -86,6 +98,7 @@ class SoundEngine {
   }
 
   public playMatch(combo: number): void {
+    if (combo >= 2) this.vibrate(14);
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -114,6 +127,7 @@ class SoundEngine {
   }
 
   public playBomb(): void {
+    this.vibrate([32, 22, 42]);
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -196,6 +210,7 @@ class SoundEngine {
   }
 
   public playSlam(score: number): void {
+    this.vibrate(score >= 1500 ? [28, 18, 52] : 22);
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ALL_COLORS,
   BOARD_SIZE,
@@ -22,6 +22,7 @@ import {
   cloneBoard,
   countBoardColors,
   countMonoliths,
+  findBestHintMove,
   findMatchGroups,
   getActiveColors,
   getDominantColor,
@@ -34,11 +35,13 @@ import {
   generateDraftOptions,
   generateShopOffer,
   getRelicSellValue,
+  loadActiveRun,
   loadRecords,
   nextInstanceId,
   pickBannedColor,
   pickBossForAnte,
   removeColorFromPool,
+  saveActiveRun,
   saveRecords,
   startNewRun,
   tiltColorPool
@@ -46,7 +49,7 @@ import {
 import { sfx } from './audio/sfx';
 import { BoardFxHandle } from './fx/BoardFxCanvas';
 import { ActiveConsumableMode, GameBoard } from './components/GameBoard';
-import { RelicTray } from './components/RelicTray';
+import { RelicLiveStatus, RelicTray } from './components/RelicTray';
 import { TurnScoreMeter } from './components/TurnScoreMeter';
 import { ColorPoolModal } from './components/ColorPoolModal';
 import { DraftOverlay } from './components/DraftOverlay';
@@ -56,6 +59,7 @@ import { RunEndModal, StageClearModal } from './components/EndModal';
 import {
   FastForward,
   Home,
+  Lightbulb,
   Palette,
   Volume2,
   VolumeX,
@@ -66,8 +70,90 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function computeRelicLiveStatus(
+  game: GameState,
+  board: GameState['board']
+): Record<string, RelicLiveStatus> {
+  const map: Record<string, RelicLiveStatus> = {};
+  const isBossStage = game.stageInAnte === 3;
+  const emptySlots = Math.max(0, game.maxRelicSlots - game.relics.length);
+  const boardCounts = countBoardColors(board);
+  const missingOnBoard = ALL_COLORS.filter((c) => boardCounts[c] === 0).length;
+
+  for (const r of game.relics) {
+    switch (r.defId) {
+      case 'opening_finale':
+        if (game.movesTakenThisStage === 0) {
+          map[r.defId] = { label: '首步×1.4', ready: true };
+        } else if (game.movesLeft === 1) {
+          map[r.defId] = { label: '末步×1.4', ready: true };
+        }
+        break;
+      case 'last_stand':
+        if (game.movesLeft <= 4) {
+          map[r.defId] = { label: '就绪×1.6', ready: true };
+        }
+        break;
+      case 'boss_slayer':
+        if (isBossStage) {
+          map[r.defId] = { label: '生效×1.45', ready: true };
+        }
+        break;
+      case 'blood_coin':
+        if (game.gold >= 2) {
+          map[r.defId] = { label: '-2G×1.55', ready: true };
+        } else {
+          map[r.defId] = { label: '缺金币', ready: false };
+        }
+        break;
+      case 'compound_vault': {
+        const tens = Math.floor(game.gold / 10);
+        if (tens > 0) {
+          const factor = 1 + Math.min(1.2, tens * 0.15);
+          map[r.defId] = { label: `×${factor.toFixed(2)}`, ready: true };
+        }
+        break;
+      }
+      case 'subtractive_prism': {
+        const rem = game.colorPool.removedColors.length;
+        if (rem > 0) {
+          map[r.defId] = {
+            label: `×${Math.pow(1.35, rem).toFixed(2)}`,
+            ready: true
+          };
+        }
+        break;
+      }
+      case 'absolute_zero':
+        if (missingOnBoard > 0) {
+          map[r.defId] = {
+            label: `×${Math.pow(1.3, missingOnBoard).toFixed(2)}`,
+            ready: true
+          };
+        }
+        break;
+      case 'minimalist_seal':
+        if (emptySlots > 0) {
+          map[r.defId] = {
+            label: `×${Math.pow(1.25, emptySlots).toFixed(2)}`,
+            ready: true
+          };
+        }
+        break;
+      case 'perpetual_tempo':
+        map[r.defId] = {
+          label: `回步 ${game.comboMovesRestoredThisStage}/2`,
+          ready: game.comboMovesRestoredThisStage < 2
+        };
+        break;
+    }
+  }
+  return map;
+}
+
 export default function App() {
   const [records, setRecords] = useState<PersistedRecords>(() => loadRecords());
+  const [savedRun, setSavedRun] = useState<GameState | null>(() => loadActiveRun());
   const [game, setGame] = useState<GameState | null>(null);
   const [displayBoard, setDisplayBoard] = useState<GameState['board'] | null>(
     null
@@ -85,6 +171,13 @@ export default function App() {
   const [showColorPool, setShowColorPool] = useState(false);
   const [activeConsumable, setActiveConsumable] =
     useState<ActiveConsumableMode | null>(null);
+  const [hintMove, setHintMove] = useState<{
+    r1: number;
+    c1: number;
+    r2: number;
+    c2: number;
+  } | null>(null);
+  const [activityTick, setActivityTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const fxRef = useRef<BoardFxHandle>(null);
@@ -102,6 +195,31 @@ export default function App() {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // Auto-save active run to localStorage after every settled state update
+  useEffect(() => {
+    if (!game || isAnimating) return;
+    if (game.phase === 'gameover') {
+      saveActiveRun(null);
+      setSavedRun(null);
+    } else {
+      saveActiveRun(game);
+      setSavedRun(game);
+    }
+  }, [game, isAnimating]);
+
+  // Idle smart move hint after 6.5 seconds of inactivity during playing phase
+  useEffect(() => {
+    setHintMove(null);
+    if (!game || game.phase !== 'playing' || isAnimating || activeConsumable) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const best = findBestHintMove(game.board);
+      if (best) setHintMove(best);
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [game, isAnimating, activeConsumable, activityTick]);
 
   const syncRecords = useCallback(
     (update: Partial<PersistedRecords>, relicIds: string[] = []) => {
@@ -121,6 +239,7 @@ export default function App() {
     setLiveChips(0);
     setLiveMult(1);
     setLiveCombo(0);
+    setHintMove(null);
     setActiveConsumable(null);
     syncRecords(
       { highestStage: 1 },
@@ -128,12 +247,71 @@ export default function App() {
     );
   };
 
+  const handleResumeRun = () => {
+    if (!savedRun) return;
+    sfx.unlock();
+    sfx.playSelect();
+    animTokenRef.current += 1;
+    setGame(savedRun);
+    setDisplayBoard(savedRun.board);
+    setIsAnimating(false);
+    setLiveChips(0);
+    setLiveMult(1);
+    setLiveCombo(0);
+    setHintMove(null);
+    setActiveConsumable(null);
+    showToast(`已恢复第 ${savedRun.stageNumber} 关对局进度`);
+  };
+
   const handleQuitToMenu = () => {
     animTokenRef.current += 1;
     setIsAnimating(false);
     setActiveConsumable(null);
+    setHintMove(null);
+    if (game && game.phase !== 'gameover') {
+      saveActiveRun(game);
+      setSavedRun(game);
+    }
     setGame(null);
     setDisplayBoard(null);
+  };
+
+  const handleManualHint = () => {
+    if (!game || game.phase !== 'playing' || isAnimating) return;
+    sfx.playSelect();
+    const best = findBestHintMove(game.board);
+    if (best) {
+      setHintMove(best);
+    } else {
+      showToast('当前无可用提示');
+    }
+  };
+
+  const enterShopWithBossPreview = (stateBeforeShop: GameState): GameState => {
+    const nextSpec = getStageSpec(
+      stateBeforeShop.stageNumber + 1,
+      stateBeforeShop.badgeId
+    );
+    const isEnteringNewAnte = nextSpec.ante > stateBeforeShop.ante;
+    const nextAnteBossId = isEnteringNewAnte
+      ? stateBeforeShop.nextAnteBossId ??
+        pickBossForAnte(nextSpec.ante, stateBeforeShop.anteBossId)
+      : undefined;
+    const nextAnteBossBannedColor = isEnteringNewAnte
+      ? stateBeforeShop.nextAnteBossBannedColor ??
+        pickBannedColor(stateBeforeShop.colorPool)
+      : undefined;
+
+    const prepared: GameState = {
+      ...stateBeforeShop,
+      nextAnteBossId,
+      nextAnteBossBannedColor
+    };
+    return {
+      ...prepared,
+      phase: 'shop',
+      shop: generateShopOffer(prepared)
+    };
   };
 
   const runTurnAnimation = useCallback(
@@ -146,6 +324,7 @@ export default function App() {
       const token = ++animTokenRef.current;
       setIsAnimating(true);
       setActiveConsumable(null);
+      setHintMove(null);
       setLiveChips(0);
       setLiveMult(1);
       setLiveCombo(0);
@@ -239,7 +418,6 @@ export default function App() {
         stats: updatedStats
       };
 
-      // Check stage clear or defeat
       if (newScore >= currentState.targetScore) {
         const summary = buildStageClearSummary(nextState);
         sfx.playVictory();
@@ -343,7 +521,6 @@ export default function App() {
       window.setTimeout(() => setShakeLevel(0), 160);
       return;
     }
-    sfx.playSwap();
     executeTurn({ type: 'swap', r1, c1, r2, c2 }, true);
   };
 
@@ -367,7 +544,7 @@ export default function App() {
       const shuffled = shuffleBoardSafely(game.board, game.colorPool);
       sfx.playSwap();
       fxRef.current?.emit([
-        { type: 'popup', row: 3, col: 3, color: '#c084fc', text: '🔀 量子洗牌!' }
+        { type: 'banner', color: '#c084fc', text: '🔀 量子洗牌!' }
       ]);
       const next: GameState = {
         ...game,
@@ -405,9 +582,7 @@ export default function App() {
       sfx.playRelic(2);
       fxRef.current?.emit([
         {
-          type: 'popup',
-          row: 3,
-          col: 3,
+          type: 'banner',
           color: COLOR_META[mainColor].hex,
           text: `⚗️ 同化 ${changed} 颗${COLOR_META[leastColor].shortName}→${COLOR_META[mainColor].shortName}!`
         }
@@ -519,7 +694,6 @@ export default function App() {
         return;
       }
 
-      // Check if any frozen tiles exist -> unfreeze ALL
       let unfrozen = 0;
       for (let r = 0; r < BOARD_SIZE; r++) {
         for (let c = 0; c < BOARD_SIZE; c++) {
@@ -533,9 +707,7 @@ export default function App() {
         sfx.playIce();
         fxRef.current?.emit([
           {
-            type: 'popup',
-            row,
-            col,
+            type: 'banner',
             color: '#7dd3fc',
             text: `🔦 解除全盘 ${unfrozen} 处冰冻!`
           }
@@ -547,7 +719,6 @@ export default function App() {
         });
         setDisplayBoard(nextBoard);
       } else {
-        // Fallback: vaporize clicked tile
         const cleared = new Set([`${row},${col}`]);
         const dropped = applyGravityAndRefill(
           nextBoard,
@@ -595,7 +766,6 @@ export default function App() {
     const t2 = nextBoard[r2][c2];
     nextBoard[r1][c1] = { ...t2, row: r1, col: c1 };
     nextBoard[r2][c2] = { ...t1, row: r2, col: c2 };
-    sfx.playSwap();
 
     if (
       t1.special === 'bomb' ||
@@ -669,7 +839,8 @@ export default function App() {
     setGame({
       ...game,
       phase: 'draft',
-      draftOptions
+      draftOptions,
+      draftRerollUsed: false
     });
   };
 
@@ -681,7 +852,8 @@ export default function App() {
       ...game,
       isEndless: true,
       phase: 'draft',
-      draftOptions
+      draftOptions,
+      draftRerollUsed: false
     });
   };
 
@@ -693,30 +865,88 @@ export default function App() {
       { instanceId: nextInstanceId('rel'), defId }
     ];
     syncRecords({}, [defId]);
-    const nextWithRelic: GameState = {
-      ...game,
-      relics: updatedRelics
-    };
-    const shop = generateShopOffer(nextWithRelic);
+    setGame(
+      enterShopWithBossPreview({
+        ...game,
+        relics: updatedRelics
+      })
+    );
+  };
+
+  // Atomic sell + acquire when relic slots are full (fixes stale state overwrite bug!)
+  const handleReplaceDraftRelic = (sellInstanceId: string, newDefId: string) => {
+    if (!game) return;
+    const sold = game.relics.find((r) => r.instanceId === sellInstanceId);
+    if (!sold) return;
+    const sellVal = getRelicSellValue(sold.defId);
+    sfx.playRelic(2);
+    syncRecords({}, [newDefId]);
+    const updatedRelics = [
+      ...game.relics.filter((r) => r.instanceId !== sellInstanceId),
+      { instanceId: nextInstanceId('rel'), defId: newDefId }
+    ];
+    showToast(
+      `卖掉「${RELIC_MAP[sold.defId]?.name}」(+${sellVal}G) 并收入「${RELIC_MAP[newDefId]?.name}」`
+    );
+    setGame(
+      enterShopWithBossPreview({
+        ...game,
+        gold: game.gold + sellVal,
+        relics: updatedRelics
+      })
+    );
+  };
+
+  const handleRerollDraft = () => {
+    if (!game || game.draftRerollUsed || game.gold < 5) return;
+    sfx.playSelect();
+    const fresh = generateDraftOptions(
+      game.relics,
+      game.ante,
+      game.clearSummary?.isBoss ?? false
+    );
     setGame({
-      ...nextWithRelic,
-      phase: 'shop',
-      shop
+      ...game,
+      gold: game.gold - 5,
+      draftOptions: fresh,
+      draftRerollUsed: true
     });
+    showToast('已刷新本轮三选一！');
   };
 
   const handleSkipDraft = () => {
     if (!game) return;
     sfx.playCoin();
-    const next: GameState = {
-      ...game,
-      gold: game.gold + 4
-    };
+    setGame(
+      enterShopWithBossPreview({
+        ...game,
+        gold: game.gold + 4
+      })
+    );
+  };
+
+  const handleBuyShopRelic = (offerId: string, defId: string, price: number) => {
+    if (!game || !game.shop || !game.shop.relicOffer) return;
+    if (
+      game.shop.relicOffer.id !== offerId ||
+      game.shop.relicOffer.sold ||
+      game.gold < price ||
+      game.relics.length >= game.maxRelicSlots
+    ) {
+      return;
+    }
+    sfx.playRelic(2);
+    syncRecords({}, [defId]);
     setGame({
-      ...next,
-      phase: 'shop',
-      shop: generateShopOffer(next)
+      ...game,
+      gold: game.gold - price,
+      relics: [...game.relics, { instanceId: nextInstanceId('rel'), defId }],
+      shop: {
+        ...game.shop,
+        relicOffer: { ...game.shop.relicOffer, sold: true }
+      }
     });
+    showToast(`黑市购入遗物「${RELIC_MAP[defId]?.name}」！`);
   };
 
   const handleBuyConsumable = (
@@ -851,19 +1081,41 @@ export default function App() {
     setLiveChips(0);
     setLiveMult(1);
     setLiveCombo(0);
+    setHintMove(null);
     setActiveConsumable(null);
     syncRecords({ highestStage: next.stageNumber });
   };
 
+  const liveRelicStatusMap = useMemo(() => {
+    if (!game || !displayBoard) return {};
+    return computeRelicLiveStatus(game, displayBoard);
+  }, [game, displayBoard]);
+
   // ==================== Render ====================
   if (!game || !displayBoard) {
-    return <StartScreen records={records} onStartRun={handleStartRun} />;
+    return (
+      <StartScreen
+        records={records}
+        savedRun={savedRun}
+        onStartRun={handleStartRun}
+        onResumeRun={handleResumeRun}
+      />
+    );
   }
 
   const isBossStage = game.stageInAnte === 3;
   const remainingMonoliths = isBossStage ? countMonoliths(displayBoard) : 0;
   const activeColors = getActiveColors(game.colorPool);
   const nextStageSpec = getStageSpec(game.stageNumber + 1, game.badgeId);
+  const isEnteringNewAnte = nextStageSpec.ante > game.ante;
+  const upcomingBossId =
+    isEnteringNewAnte && game.nextAnteBossId
+      ? game.nextAnteBossId
+      : game.anteBossId;
+  const upcomingBossBannedColor =
+    isEnteringNewAnte && game.nextAnteBossBannedColor
+      ? game.nextAnteBossBannedColor
+      : game.anteBossBannedColor;
 
   return (
     <div className="app-shell">
@@ -874,8 +1126,8 @@ export default function App() {
             type="button"
             className="icon-btn"
             onClick={handleQuitToMenu}
-            title="返回主菜单"
-            aria-label="返回主菜单"
+            title="存档并返回主菜单"
+            aria-label="存档并返回主菜单"
           >
             <Home size={16} />
           </button>
@@ -896,6 +1148,17 @@ export default function App() {
               ))}
             </span>
             <span>{activeColors.length}色</span>
+          </button>
+
+          <button
+            type="button"
+            className={`icon-btn ${hintMove ? 'icon-btn-active' : ''}`}
+            disabled={isAnimating || game.phase !== 'playing'}
+            onClick={handleManualHint}
+            title="高亮推荐可消步"
+            aria-label="高亮提示"
+          >
+            <Lightbulb size={15} />
           </button>
 
           <button
@@ -932,6 +1195,7 @@ export default function App() {
             targetScore={game.targetScore}
             movesLeft={game.movesLeft}
             maxMoves={game.maxMovesThisStage}
+            movesTakenThisStage={game.movesTakenThisStage}
             gold={game.gold}
             liveChips={liveChips}
             liveMult={liveMult}
@@ -950,6 +1214,7 @@ export default function App() {
             maxSlots={game.maxRelicSlots}
             activeRelicId={activeRelicId}
             activeRelicBadge={activeRelicBadge}
+            liveStatusMap={liveRelicStatusMap}
             disabled={isAnimating}
             onMoveRelic={handleMoveRelic}
             onSellRelic={handleSellRelic}
@@ -1021,12 +1286,14 @@ export default function App() {
             shakeLevel={shakeLevel}
             liveCombo={liveCombo}
             isSlamming={isSlamming}
+            hintMove={hintMove}
             activeConsumable={activeConsumable}
             fxRef={fxRef}
             onSwap={handleSwap}
             onDetonateBomb={handleDetonateBomb}
             onConsumableCellClick={handleConsumableCellClick}
             onPolarGloveSwap={handlePolarGloveSwap}
+            onUserActivity={() => setActivityTick((t) => t + 1)}
           />
 
           {/* Consumables Tray */}
@@ -1085,10 +1352,15 @@ export default function App() {
           options={game.draftOptions}
           ownedRelics={game.relics}
           maxSlots={game.maxRelicSlots}
+          gold={game.gold}
           stageNumber={game.stageNumber}
           isBossReward={game.clearSummary?.isBoss ?? false}
+          rerollUsed={game.draftRerollUsed}
           onSelectRelic={handleSelectDraftRelic}
-          onSellExisting={handleSellRelic}
+          onReplaceRelic={handleReplaceDraftRelic}
+          onMoveRelic={handleMoveRelic}
+          onSellRelic={handleSellRelic}
+          onRerollDraft={handleRerollDraft}
           onSkip={handleSkipDraft}
         />
       )}
@@ -1098,15 +1370,17 @@ export default function App() {
           shop={game.shop}
           gold={game.gold}
           colorPool={game.colorPool}
+          relics={game.relics}
+          maxRelicSlots={game.maxRelicSlots}
           consumables={game.consumables}
           nextStageNumber={game.stageNumber + 1}
           nextIsBoss={nextStageSpec.isBoss}
-          anteBossId={
-            nextStageSpec.ante > game.ante
-              ? game.anteBossId
-              : game.anteBossId
-          }
-          anteBossBannedColor={game.anteBossBannedColor}
+          upcomingBossId={upcomingBossId}
+          upcomingBossBannedColor={upcomingBossBannedColor}
+          isEnteringNewAnte={isEnteringNewAnte}
+          onBuyShopRelic={handleBuyShopRelic}
+          onMoveRelic={handleMoveRelic}
+          onSellRelic={handleSellRelic}
           onBuyConsumable={handleBuyConsumable}
           onBuyColorUpgrade={handleBuyColorUpgrade}
           onDeleteColor={handleDeleteColor}
@@ -1120,7 +1394,10 @@ export default function App() {
       {(game.phase === 'victory' || game.phase === 'gameover') && (
         <RunEndModal
           mode={game.phase}
+          badgeId={game.badgeId}
           stageNumber={game.stageNumber}
+          relics={game.relics}
+          colorPool={game.colorPool}
           stats={game.stats}
           onEnterEndless={
             game.phase === 'victory' ? handleEnterEndless : undefined

@@ -6,22 +6,37 @@ import {
   GemColor,
   MAX_CONSUMABLES,
   OwnedConsumable,
+  OwnedRelic,
   ShopOffer
 } from '../engine/types';
-import { BOSS_MAP, COLOR_META, CONSUMABLE_MAP } from '../engine/catalog';
+import {
+  ARCHETYPE_META,
+  BOSS_MAP,
+  COLOR_META,
+  CONSUMABLE_MAP,
+  RARITY_META,
+  RELIC_MAP
+} from '../engine/catalog';
 import { getActiveColors } from '../engine/board';
 import { normalizePoolDisplayPercent } from '../engine/run';
+import { RelicTray } from './RelicTray';
 import { ArrowRight, Coins, RefreshCw, Skull, Sparkles, Trash2 } from 'lucide-react';
 
 interface ShopOverlayProps {
   shop: ShopOffer;
   gold: number;
   colorPool: ColorPoolState;
+  relics: OwnedRelic[];
+  maxRelicSlots: number;
   consumables: OwnedConsumable[];
   nextStageNumber: number;
   nextIsBoss: boolean;
-  anteBossId: BossId;
-  anteBossBannedColor: GemColor;
+  upcomingBossId: BossId;
+  upcomingBossBannedColor: GemColor;
+  isEnteringNewAnte: boolean;
+  onBuyShopRelic: (offerId: string, defId: string, price: number) => void;
+  onMoveRelic: (fromIndex: number, toIndex: number) => void;
+  onSellRelic: (instanceId: string) => void;
   onBuyConsumable: (offerId: string, defId: ConsumableId, price: number) => void;
   onBuyColorUpgrade: (offerId: string, color: GemColor, price: number) => void;
   onDeleteColor: (color: GemColor, price: number) => void;
@@ -35,11 +50,17 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
   shop,
   gold,
   colorPool,
+  relics,
+  maxRelicSlots,
   consumables,
   nextStageNumber,
   nextIsBoss,
-  anteBossId,
-  anteBossBannedColor,
+  upcomingBossId,
+  upcomingBossBannedColor,
+  isEnteringNewAnte,
+  onBuyShopRelic,
+  onMoveRelic,
+  onSellRelic,
   onBuyConsumable,
   onBuyColorUpgrade,
   onDeleteColor,
@@ -53,13 +74,18 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
 
   const activeColors = getActiveColors(colorPool);
   const percents = normalizePoolDisplayPercent(colorPool);
-  const boss = BOSS_MAP[anteBossId];
+  const boss = BOSS_MAP[upcomingBossId];
   const consumablesFull = consumables.length >= MAX_CONSUMABLES;
+  const relicsFull = relics.length >= maxRelicSlots;
 
   const bossRuleText =
-    anteBossId === 'color_ban'
-      ? `「${COLOR_META[anteBossBannedColor].name}」基础分为 0`
+    upcomingBossId === 'color_ban'
+      ? `「${COLOR_META[upcomingBossBannedColor].name}」基础分为 0`
       : boss.description;
+
+  const shopRelicDef = shop.relicOffer
+    ? RELIC_MAP[shop.relicOffer.defId]
+    : null;
 
   return (
     <div className="overlay-screen">
@@ -77,7 +103,7 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
           </div>
         </div>
 
-        {/* Next Boss Preview Reminder */}
+        {/* Upcoming Boss Preview Reminder (correctly pre-rolled for next Ante!) */}
         <div className={`boss-banner ${nextIsBoss ? 'boss-active' : 'boss-preview'}`}>
           <div className="boss-banner-left">
             <span className="boss-banner-icon">{boss.icon}</span>
@@ -87,6 +113,8 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
                 <span>
                   {nextIsBoss
                     ? `下一关即 BOSS 战：${boss.name}！`
+                    : isEnteringNewAnte
+                    ? `新大区 BOSS 预警：${boss.name}`
                     : `本区 BOSS 预警：${boss.name}`}
                 </span>
               </div>
@@ -106,7 +134,83 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
           )}
         </div>
 
+        {/* Owned Relics Strip right inside Shop so players can inspect, reorder, or sell for emergency gold */}
+        <RelicTray
+          relics={relics}
+          maxSlots={maxRelicSlots}
+          compactTitle={`当前构筑 (${relics.length}/${maxRelicSlots}) · 可点击卖出筹钱或调序`}
+          disabled={false}
+          onMoveRelic={onMoveRelic}
+          onSellRelic={onSellRelic}
+        />
+
         <div className="shop-sections">
+          {/* Featured Paid Relic */}
+          {shop.relicOffer && shopRelicDef && (
+            <div className="shop-block">
+              <div className="shop-block-head">
+                <span>黑市遗物专柜（可选购补强流派）</span>
+                <span className="muted-text">
+                  遗物槽 {relics.length}/{maxRelicSlots}
+                </span>
+              </div>
+              <button
+                type="button"
+                className={`shop-item-card shop-relic-feature ${
+                  shop.relicOffer.sold ? 'is-sold' : ''
+                }`}
+                style={
+                  {
+                    '--accent-border': RARITY_META[shopRelicDef.rarity].border
+                  } as React.CSSProperties
+                }
+                disabled={
+                  shop.relicOffer.sold ||
+                  relicsFull ||
+                  gold < shop.relicOffer.price
+                }
+                onClick={() =>
+                  onBuyShopRelic(
+                    shop.relicOffer!.id,
+                    shop.relicOffer!.defId,
+                    shop.relicOffer!.price
+                  )
+                }
+              >
+                <div className="shop-item-top">
+                  <span className="shop-item-icon">{shopRelicDef.icon}</span>
+                  <span className="shop-item-name">
+                    {shopRelicDef.name}{' '}
+                    <span
+                      className="pill-tag"
+                      style={{
+                        color: ARCHETYPE_META[shopRelicDef.archetype].color,
+                        background: ARCHETYPE_META[shopRelicDef.archetype].bg
+                      }}
+                    >
+                      {ARCHETYPE_META[shopRelicDef.archetype].label}
+                    </span>{' '}
+                    <span
+                      className="pill-tag"
+                      style={{ color: RARITY_META[shopRelicDef.rarity].color }}
+                    >
+                      {RARITY_META[shopRelicDef.rarity].label}
+                    </span>
+                  </span>
+                  <span className="shop-price">
+                    {shop.relicOffer.sold ? '已售' : `${shop.relicOffer.price}G`}
+                  </span>
+                </div>
+                <p className="shop-item-desc">{shopRelicDef.description}</p>
+                {relicsFull && !shop.relicOffer.sold && (
+                  <span className="shop-warn">
+                    遗物槽已满，可先点击上方旧遗物卖出腾位！
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
           {/* Consumables */}
           <div className="shop-block">
             <div className="shop-block-head">

@@ -13,6 +13,7 @@ interface GemTileProps {
   isSelected: boolean;
   isBannedColor: boolean;
   isPreviewHighlighted: boolean;
+  isHinted?: boolean;
   swapOffset?: SwapVisualOffset;
 }
 
@@ -119,6 +120,7 @@ export const GemTile: React.FC<GemTileProps> = React.memo(
     isSelected,
     isBannedColor,
     isPreviewHighlighted,
+    isHinted,
     swapOffset
   }) => {
     const dropRows = tile.dropRows ?? 0;
@@ -194,6 +196,7 @@ export const GemTile: React.FC<GemTileProps> = React.memo(
           dropRows > 0 ? 'tile-gravity-drop' : '',
           tile.justTransformed ? 'tile-transform-anim' : '',
           isPreviewHighlighted ? 'tile-target-preview' : '',
+          isHinted ? 'tile-hint-pulse' : '',
           swapClass,
           clearClass
         ]

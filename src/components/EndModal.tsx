@@ -1,5 +1,13 @@
 import React from 'react';
-import { RunStats, StageClearSummary } from '../engine/types';
+import {
+  ALL_COLORS,
+  BadgeId,
+  ColorPoolState,
+  OwnedRelic,
+  RunStats,
+  StageClearSummary
+} from '../engine/types';
+import { BADGE_MAP, COLOR_META, RELIC_MAP } from '../engine/catalog';
 import { ArrowRight, Coins, Crown, Flame, RotateCcw, Sparkles } from 'lucide-react';
 
 interface StageClearModalProps {
@@ -14,9 +22,7 @@ export const StageClearModal: React.FC<StageClearModalProps> = ({
   return (
     <div className="modal-backdrop">
       <div className="modal-card clear-modal">
-        <div className="clear-icon-wrap">
-          {summary.isBoss ? '👑' : '✨'}
-        </div>
+        <div className="clear-icon-wrap">{summary.isBoss ? '👑' : '✨'}</div>
         <h2>
           {summary.isBoss
             ? `BOSS 击破！第 ${summary.stageNumber} 关达标`
@@ -86,7 +92,10 @@ export const StageClearModal: React.FC<StageClearModalProps> = ({
 
 interface RunEndModalProps {
   mode: 'victory' | 'gameover';
+  badgeId: BadgeId;
   stageNumber: number;
+  relics: OwnedRelic[];
+  colorPool: ColorPoolState;
   stats: RunStats;
   onEnterEndless?: () => void;
   onRestart: () => void;
@@ -94,12 +103,18 @@ interface RunEndModalProps {
 
 export const RunEndModal: React.FC<RunEndModalProps> = ({
   mode,
+  badgeId,
   stageNumber,
+  relics,
+  colorPool,
   stats,
   onEnterEndless,
   onRestart
 }) => {
   const isVictory = mode === 'victory';
+  const badge = BADGE_MAP[badgeId];
+  const survivingColors = ALL_COLORS.filter((c) => colorPool.weights[c] > 0);
+
   return (
     <div className="modal-backdrop">
       <div className="modal-card end-modal">
@@ -108,8 +123,39 @@ export const RunEndModal: React.FC<RunEndModalProps> = ({
         <p className="muted-text">
           {isVictory
             ? '你击碎了最终 Boss「棱镜暴君」！现在可以携带满配构筑冲刺无尽模式！'
-            : `止步于第 ${stageNumber} 关，换个起手徽章或调整构筑再来一局！`}
+            : `止步于第 ${stageNumber} 关 · ${badge.icon} ${badge.name}`}
         </p>
+
+        {/* Final Build Showcase */}
+        <div className="build-showcase">
+          <div className="build-showcase-head">
+            <span>本局最终构筑</span>
+            <span className="pool-mini-dots">
+              {survivingColors.map((c) => (
+                <i
+                  key={c}
+                  style={{ background: COLOR_META[c].hex }}
+                  title={`${COLOR_META[c].name} Lv.${colorPool.levels[c]}`}
+                />
+              ))}
+            </span>
+          </div>
+          {relics.length > 0 ? (
+            <div className="build-showcase-chips">
+              {relics.map((r) => {
+                const def = RELIC_MAP[r.defId];
+                if (!def) return null;
+                return (
+                  <span key={r.instanceId} className="build-relic-chip" title={def.description}>
+                    {def.icon} {def.name}
+                  </span>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="muted-text">空槽白板挑战</div>
+          )}
+        </div>
 
         <div className="receipt-box">
           <div className="receipt-row">

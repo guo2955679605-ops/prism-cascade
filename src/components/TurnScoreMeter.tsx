@@ -12,6 +12,7 @@ interface TurnScoreMeterProps {
   targetScore: number;
   movesLeft: number;
   maxMoves: number;
+  movesTakenThisStage: number;
   gold: number;
   liveChips: number;
   liveMult: number;
@@ -32,6 +33,7 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
   targetScore,
   movesLeft,
   maxMoves,
+  movesTakenThisStage,
   gold,
   liveChips,
   liveMult,
@@ -47,6 +49,10 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
   const pct = Math.min(100, Math.round((score / Math.max(1, targetScore)) * 100));
   const projected = Math.floor(liveChips * liveMult);
   const multOnFire = liveMult >= 3.0;
+
+  const hasFreezeBoss =
+    isBoss && (bossId === 'frost_core' || bossId === 'prism_tyrant');
+  const movesUntilFreeze = hasFreezeBoss ? 2 - (movesTakenThisStage % 2) : 0;
 
   const bossRuleText =
     bossId === 'color_ban'
@@ -93,6 +99,15 @@ export const TurnScoreMeter: React.FC<TurnScoreMeterProps> = ({
               {isBoss && remainingMonoliths > 0 && (
                 <span className="monolith-warn-pill">
                   石碑 ×{Math.pow(0.6, remainingMonoliths).toFixed(2)}
+                </span>
+              )}
+              {hasFreezeBoss && (
+                <span
+                  className={`freeze-countdown-pill ${
+                    movesUntilFreeze === 1 ? 'freeze-imminent' : ''
+                  }`}
+                >
+                  {movesUntilFreeze === 1 ? '🧊 本步后冰封!' : `🧊 ${movesUntilFreeze}步后冰封`}
                 </span>
               )}
             </div>

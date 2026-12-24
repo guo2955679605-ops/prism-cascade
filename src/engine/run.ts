@@ -23,6 +23,41 @@ import {
 import { createStageBoard, getActiveColors, getDominantColor } from './board';
 
 const RECORDS_KEY = 'prism_cascade_records_v2';
+const ACTIVE_RUN_KEY = 'prism_cascade_active_run_v2';
+
+export function saveActiveRun(state: GameState | null): void {
+  try {
+    if (!state || state.phase === 'gameover') {
+      localStorage.removeItem(ACTIVE_RUN_KEY);
+      return;
+    }
+    localStorage.setItem(ACTIVE_RUN_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadActiveRun(): GameState | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_RUN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as GameState;
+    if (
+      !parsed ||
+      !Array.isArray(parsed.board) ||
+      parsed.board.length !== 8 ||
+      parsed.phase === 'gameover'
+    ) {
+      return null;
+    }
+    return {
+      ...parsed,
+      draftRerollUsed: parsed.draftRerollUsed ?? false
+    };
+  } catch {
+    return null;
+  }
+}
 
 let instanceUid = 1;
 export function nextInstanceId(prefix: string): string {
@@ -183,6 +218,7 @@ export function startNewRun(badgeId: BadgeId): GameState {
     maxRelicSlots,
     consumables,
     draftOptions: [],
+    draftRerollUsed: false,
     shop: null,
     clearSummary: null,
     stats: {
@@ -242,7 +278,38 @@ export function generateDraftOptions(
 }
 
 // Tightened shop scarcity: Color Deletion is RARE & expensive (22G -> 34G) and never in Stage 1!
+// Also offers 1 paid Relic to deepen gold vs. build decisions.
 export function generateShopOffer(state: GameState, rerollCost = 4): ShopOffer {
+  const ownedIds = new Set(state.relics.map((r) => r.defId));
+  const availableRelics = RELICS.filter((r) => !ownedIds.has(r.id));
+  let relicOffer: ShopOffer['relicOffer'] = null;
+  if (availableRelics.length > 0) {
+    const roll = Math.random();
+    const targetRarity: 'common' | 'rare' | 'epic' =
+      state.ante === 1
+        ? roll < 0.65
+          ? 'common'
+          : roll < 0.94
+          ? 'rare'
+          : 'epic'
+        : roll < 0.4
+        ? 'common'
+        : roll < 0.84
+        ? 'rare'
+        : 'epic';
+    let pool = availableRelics.filter((r) => r.rarity === targetRarity);
+    if (pool.length === 0) pool = availableRelics;
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    const price =
+      chosen.rarity === 'epic' ? 16 : chosen.rarity === 'rare' ? 12 : 9;
+    relicOffer = {
+      id: nextInstanceId('shop_r'),
+      defId: chosen.id,
+      price,
+      sold: false
+    };
+  }
+
   const shuffledCons = [...CONSUMABLES].sort(() => Math.random() - 0.5);
   const consumables = shuffledCons.slice(0, 2).map((c) => ({
     id: nextInstanceId('shop_c'),
@@ -276,6 +343,7 @@ export function generateShopOffer(state: GameState, rerollCost = 4): ShopOffer {
   const tiltOffered = Math.random() < 0.65;
 
   return {
+    relicOffer,
     consumables,
     colorUpgrades,
     deleteColorOffered,
@@ -392,10 +460,10 @@ export function advanceToNextStage(state: GameState): GameState {
   const isNewAnte = spec.ante > state.ante;
 
   const anteBossId = isNewAnte
-    ? pickBossForAnte(spec.ante, state.anteBossId)
+    ? state.nextAnteBossId ?? pickBossForAnte(spec.ante, state.anteBossId)
     : state.anteBossId;
   const anteBossBannedColor = isNewAnte
-    ? pickBannedColor(state.colorPool)
+    ? state.nextAnteBossBannedColor ?? pickBannedColor(state.colorPool)
     : state.anteBossBannedColor;
 
   const maxMoves = computeStageMoves(
@@ -420,6 +488,8 @@ export function advanceToNextStage(state: GameState): GameState {
     stageInAnte: spec.stageInAnte,
     anteBossId,
     anteBossBannedColor,
+    nextAnteBossId: undefined,
+    nextAnteBossBannedColor: undefined,
     board,
     score: 0,
     targetScore: spec.targetScore,
@@ -428,6 +498,7 @@ export function advanceToNextStage(state: GameState): GameState {
     movesTakenThisStage: 0,
     comboMovesRestoredThisStage: 0,
     draftOptions: [],
+    draftRerollUsed: false,
     shop: null,
     clearSummary: null,
     bossRerollCountInAnte: isNewAnte ? 0 : state.bossRerollCountInAnte

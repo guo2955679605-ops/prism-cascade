@@ -19,12 +19,14 @@ interface GameBoardProps {
   shakeLevel: number;
   liveCombo: number;
   isSlamming: boolean;
+  hintMove: { r1: number; c1: number; r2: number; c2: number } | null;
   activeConsumable: ActiveConsumableMode | null;
   fxRef: React.RefObject<BoardFxHandle>;
   onSwap: (r1: number, c1: number, r2: number, c2: number) => void;
   onDetonateBomb: (row: number, col: number) => void;
   onConsumableCellClick: (row: number, col: number) => void;
   onPolarGloveSwap: (r1: number, c1: number, r2: number, c2: number) => void;
+  onUserActivity?: () => void;
 }
 
 interface SwapVisualState {
@@ -43,12 +45,14 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   shakeLevel,
   liveCombo,
   isSlamming,
+  hintMove,
   activeConsumable,
   fxRef,
   onSwap,
   onDetonateBomb,
   onConsumableCellClick,
-  onPolarGloveSwap
+  onPolarGloveSwap,
+  onUserActivity
 }) => {
   const [selected, setSelected] = useState<{ row: number; col: number } | null>(
     null
@@ -208,6 +212,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   ) => {
     if (isBusy) return;
     sfx.unlock();
+    onUserActivity?.();
     pointerStartRef.current = {
       row,
       col,
@@ -296,6 +301,12 @@ export const GameBoard: React.FC<GameBoardProps> = ({
               selected !== null && selected.row === r && selected.col === c;
             const isBanned =
               isColorBanBoss && tile.color === bannedColor && !tile.isMonolith;
+            const isHinted =
+              !disabled &&
+              !activeConsumable &&
+              hintMove !== null &&
+              ((hintMove.r1 === r && hintMove.c1 === c) ||
+                (hintMove.r2 === r && hintMove.c2 === c));
             return (
               <button
                 key={`${tile.id}_${tile.isClearing ? 'clr' : tile.dropRows ?? 0}`}
@@ -311,6 +322,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                   isSelected={isSelected}
                   isBannedColor={isBanned}
                   isPreviewHighlighted={isCellPreviewed(r, c)}
+                  isHinted={isHinted}
                   swapOffset={getSwapOffset(r, c)}
                 />
               </button>

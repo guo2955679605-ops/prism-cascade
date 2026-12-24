@@ -4,11 +4,18 @@ import { ARCHETYPE_META, RARITY_META, RELIC_MAP } from '../engine/catalog';
 import { getRelicSellValue } from '../engine/run';
 import { ArrowLeft, ArrowRight, Coins, X } from 'lucide-react';
 
+export interface RelicLiveStatus {
+  label: string;
+  ready?: boolean;
+}
+
 interface RelicTrayProps {
   relics: OwnedRelic[];
   maxSlots: number;
   activeRelicId?: string;
   activeRelicBadge?: string;
+  liveStatusMap?: Record<string, RelicLiveStatus>;
+  compactTitle?: string;
   disabled: boolean;
   onMoveRelic: (fromIndex: number, toIndex: number) => void;
   onSellRelic: (instanceId: string) => void;
@@ -19,6 +26,8 @@ export const RelicTray: React.FC<RelicTrayProps> = ({
   maxSlots,
   activeRelicId,
   activeRelicBadge,
+  liveStatusMap,
+  compactTitle,
   disabled,
   onMoveRelic,
   onSellRelic
@@ -38,7 +47,7 @@ export const RelicTray: React.FC<RelicTrayProps> = ({
     <div className="relic-tray-wrap">
       <div className="relic-tray-header">
         <span className="section-label">
-          遗物构筑槽 ({relics.length}/{maxSlots})
+          {compactTitle ?? `遗物构筑槽 (${relics.length}/${maxSlots})`}
         </span>
         <span className="tray-hint">左→右依次结算 · 点击可调序或卖出</span>
       </div>
@@ -51,6 +60,7 @@ export const RelicTray: React.FC<RelicTrayProps> = ({
           const arch = ARCHETYPE_META[def.archetype];
           const isFiring = activeRelicId === item.instanceId;
           const isInspected = inspectedId === item.instanceId;
+          const status = liveStatusMap?.[item.defId];
 
           return (
             <button
@@ -73,7 +83,8 @@ export const RelicTray: React.FC<RelicTrayProps> = ({
               className={[
                 'relic-card-mini',
                 isFiring ? 'relic-firing' : '',
-                isInspected ? 'relic-inspected' : ''
+                isInspected ? 'relic-inspected' : '',
+                status?.ready ? 'relic-ready-glow' : ''
               ]
                 .filter(Boolean)
                 .join(' ')}
@@ -86,6 +97,15 @@ export const RelicTray: React.FC<RelicTrayProps> = ({
             >
               {isFiring && activeRelicBadge && (
                 <span className="relic-trigger-pill">{activeRelicBadge}</span>
+              )}
+              {!isFiring && status && (
+                <span
+                  className={`relic-live-badge ${
+                    status.ready ? 'relic-live-ready' : ''
+                  }`}
+                >
+                  {status.label}
+                </span>
               )}
               <span className="relic-mini-order">{idx + 1}</span>
               <span className="relic-mini-icon">{def.icon}</span>

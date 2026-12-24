@@ -114,6 +114,7 @@ export interface OwnedConsumable {
 }
 
 export interface ShopOffer {
+  relicOffer: { id: string; defId: string; price: number; sold: boolean } | null;
   consumables: { id: string; defId: ConsumableId; price: number; sold: boolean }[];
   colorUpgrades: { id: string; color: GemColor; price: number; sold: boolean }[];
   deleteColorOffered: boolean; // scarce! not guaranteed every shop
@@ -260,9 +261,12 @@ export interface GameState {
   consumables: OwnedConsumable[];
 
   draftOptions: string[]; // relic defIds
+  draftRerollUsed: boolean;
   shop: ShopOffer | null;
   clearSummary: StageClearSummary | null;
 
   stats: RunStats;
   bossRerollCountInAnte: number;
+  nextAnteBossId?: BossId;
+  nextAnteBossBannedColor?: GemColor;
 }

@@ -2,27 +2,40 @@ import React, { useState } from 'react';
 import { OwnedRelic } from '../engine/types';
 import { ARCHETYPE_META, RARITY_META, RELIC_MAP } from '../engine/catalog';
 import { getRelicSellValue } from '../engine/run';
-import { Coins, Sparkles } from 'lucide-react';
+import { RelicTray } from './RelicTray';
+import { Coins, RefreshCw, Sparkles } from 'lucide-react';
 
 interface DraftOverlayProps {
   options: string[];
   ownedRelics: OwnedRelic[];
   maxSlots: number;
+  gold: number;
   stageNumber: number;
   isBossReward: boolean;
+  rerollUsed: boolean;
   onSelectRelic: (defId: string) => void;
-  onSellExisting: (instanceId: string) => void;
+  onReplaceRelic: (sellInstanceId: string, newDefId: string) => void;
+  onMoveRelic: (fromIndex: number, toIndex: number) => void;
+  onSellRelic: (instanceId: string) => void;
+  onRerollDraft: () => void;
   onSkip: () => void;
 }
+
+const DRAFT_REROLL_COST = 5;
 
 export const DraftOverlay: React.FC<DraftOverlayProps> = ({
   options,
   ownedRelics,
   maxSlots,
+  gold,
   stageNumber,
   isBossReward,
+  rerollUsed,
   onSelectRelic,
-  onSellExisting,
+  onReplaceRelic,
+  onMoveRelic,
+  onSellRelic,
+  onRerollDraft,
   onSkip
 }) => {
   const [needSpaceFor, setNeedSpaceFor] = useState<string | null>(null);
@@ -48,8 +61,9 @@ export const DraftOverlay: React.FC<DraftOverlayProps> = ({
           </div>
           <h2>选择 1 张遗物强化卡</h2>
           <p className="muted-text">
-            当前槽位 {ownedRelics.length}/{maxSlots}
-            {isFull ? '（已满：可点击卡片后卖出旧卡腾位，或跳过领 4G）' : ' · 构筑你的 1+1 > 10 流派'}
+            当前金币 <strong style={{ color: '#facc15' }}>{gold}G</strong> · 槽位{' '}
+            {ownedRelics.length}/{maxSlots}
+            {isFull ? '（已满：选卡后可原子替换旧卡并领回收金）' : ' · 构筑你的核心流派'}
           </p>
         </div>
 
@@ -100,7 +114,7 @@ export const DraftOverlay: React.FC<DraftOverlayProps> = ({
         {isFull && needSpaceFor && (
           <div className="replace-panel">
             <div className="replace-title">
-              槽位已满！请点击下面任意 1 张旧卡卖出腾位，然后自动收入「
+              槽位已满！点击下面任意 1 张旧卡卖出腾位，并立刻收入「
               {RELIC_MAP[needSpaceFor]?.name}」：
             </div>
             <div className="replace-list">
@@ -113,8 +127,7 @@ export const DraftOverlay: React.FC<DraftOverlayProps> = ({
                     type="button"
                     className="btn-chip btn-danger-soft"
                     onClick={() => {
-                      onSellExisting(r.instanceId);
-                      onSelectRelic(needSpaceFor);
+                      onReplaceRelic(r.instanceId, needSpaceFor);
                       setNeedSpaceFor(null);
                     }}
                   >
@@ -126,9 +139,34 @@ export const DraftOverlay: React.FC<DraftOverlayProps> = ({
           </div>
         )}
 
-        <div className="overlay-footer">
+        {/* Current Build Reference right inside Draft */}
+        {ownedRelics.length > 0 && (
+          <RelicTray
+            relics={ownedRelics}
+            maxSlots={maxSlots}
+            compactTitle={`当前已装备遗物 (${ownedRelics.length}/${maxSlots})`}
+            disabled={false}
+            onMoveRelic={onMoveRelic}
+            onSellRelic={onSellRelic}
+          />
+        )}
+
+        <div className="overlay-footer overlay-footer-row">
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={rerollUsed || gold < DRAFT_REROLL_COST}
+            onClick={() => {
+              setNeedSpaceFor(null);
+              onRerollDraft();
+            }}
+          >
+            <RefreshCw size={15} />
+            {rerollUsed ? '本轮已重随' : `换一批三选一 (${DRAFT_REROLL_COST}G)`}
+          </button>
+
           <button type="button" className="btn-secondary" onClick={onSkip}>
-            <Coins size={15} /> 跳过选牌，改领 +4G 进入商店
+            <Coins size={15} /> 跳过选牌，改领 +4G 进商店
           </button>
         </div>
       </div>

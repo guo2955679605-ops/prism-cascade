@@ -276,6 +276,47 @@ export function canSwapCells(
   return findMatchGroups(test).length > 0;
 }
 
+export function findBestHintMove(
+  board: Tile[][]
+): { r1: number; c1: number; r2: number; c2: number } | null {
+  let bestMove: { r1: number; c1: number; r2: number; c2: number } | null = null;
+  let bestScore = -1;
+
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      if (board[r][c].special === 'bomb' && !board[r][c].isFrozen) {
+        if (100 > bestScore) {
+          bestScore = 100;
+          bestMove = { r1: r, c1: c, r2: r, c2: c };
+        }
+      }
+
+      const pairs: [number, number][] = [];
+      if (c + 1 < BOARD_SIZE) pairs.push([r, c + 1]);
+      if (r + 1 < BOARD_SIZE) pairs.push([r + 1, c]);
+
+      for (const [nr, nc] of pairs) {
+        if (!canSwapCells(board, r, c, nr, nc)) continue;
+        const test = cloneBoard(board);
+        const t1 = test[r][c];
+        const t2 = test[nr][nc];
+        test[r][c] = { ...t2, row: r, col: c };
+        test[nr][nc] = { ...t1, row: nr, col: nc };
+        const groups = findMatchGroups(test);
+        const score = groups.reduce(
+          (sum, g) => sum + g.cells.length * (g.isFiveOrShape ? 8 : g.isFourPlus ? 4 : 1),
+          0
+        );
+        if (score > bestScore) {
+          bestScore = score;
+          bestMove = { r1: r, c1: c, r2: nr, c2: nc };
+        }
+      }
+    }
+  }
+  return bestMove;
+}
+
 export function findAnyValidMove(
   board: Tile[][]
 ): { r1: number; c1: number; r2: number; c2: number } | null {
